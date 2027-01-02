@@ -130,6 +130,9 @@ func stubCIPollerGitHubSideEffects(p *CIPoller) {
 	p.SetSkippedCheckFn = func(string, string, string) error {
 		return nil
 	}
+	p.SyncCheckRunFn = func(string, string, string, string) error {
+		return nil
+	}
 }
 
 // panelMembers returns the member jobs of the panel run for a PR at a HEAD SHA.
@@ -836,7 +839,7 @@ func TestCIPollerSkippedPRsPublishOncePerHead(t *testing.T) {
 				wantReason = "Review skipped: label skip-review"
 			case "pending status":
 				require.NoError(t, h.Poller.callSetCommitStatus("acme/api", "head-a", "pending", "Review pending"))
-				wantCheck = false
+				wantCheck = true
 			case "status write fails, same reason", "status write fails, first reason restored":
 				prs[0].Draft, prs[0].Labels = false, []string{"skip-review"}
 				h.Poller.SetCommitStatusFn = func(string, string, string, string) error { return errors.New("status unavailable") }
@@ -862,6 +865,99 @@ func TestCIPollerSkippedPRsPublishOncePerHead(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCIPollerDraftToReadySyncsCheckRunAndHandlesMissingPermission(t *testing.T) {
+	t.Run("syncs check run from pending to final status", func(t *testing.T) {
+		h := newProcessPRHarness(t, "https://github.com/acme/api.git")
+		h.Cfg.CI.SkipDrafts = true
+		h.Cfg.CI.Agents = []string{"test"}
+		h.Cfg.CI.ReviewTypes = []string{"security"}
+		checks := h.CaptureSkippedChecks()
+		statuses := h.CaptureCommitStatuses()
+		var synced []jobtest.CapturedStatus
+		h.Poller.SyncCheckRunFn = func(repo, sha, state, desc string) error {
+			synced = append(synced, jobtest.CapturedStatus{Repo: repo, SHA: sha, State: state, Desc: desc})
+			return nil
+		}
+
+		pr := GhPR{Number: 19, HeadRefOid: "draft-ready-sha", BaseRefName: "main", Draft: true}
+		h.Poller.ListOpenPRsFn = func(context.Context, string) ([]GhPR, error) { return []GhPR{pr}, nil }
+
+		require.NoError(t, h.Poller.PollRepo(t.Context(), "acme/api", h.Cfg))
+		assert.Equal(t, []jobtest.CapturedSkippedCheck{{
+			Repo: "acme/api", SHA: "draft-ready-sha", Summary: "Review skipped: draft",
+		}}, *checks)
+
+		// Mark the PR ready on the same commit and poll again.
+		pr.Draft = false
+		*statuses = nil
+		require.NoError(t, h.Poller.PollRepo(t.Context(), "acme/api", h.Cfg))
+		require.Equal(t, []jobtest.CapturedStatus{{
+			Repo: "acme/api", SHA: "draft-ready-sha", State: "pending", Desc: "Review in progress",
+		}}, *statuses)
+		assert.Equal(t, []jobtest.CapturedStatus{{
+			Repo: "acme/api", SHA: "draft-ready-sha", State: "pending", Desc: "Review in progress",
+		}}, synced)
+
+		// Complete the review and verify final status also syncs the check run.
+		panel, err := cistore.GetActiveCIPanelByPRSHA(h.DB, "acme/api", 19, "draft-ready-sha")
+		require.NoError(t, err)
+		members, err := h.DB.GetPanelMembers(panel.PanelRunUUID)
+		require.NoError(t, err)
+		require.Len(t, members, 1)
+		require.NotNil(t, panel.SynthesisJobID)
+		h.markJobDoneWithReview(t, members[0].ID, "test", "No issues found.")
+		h.completeSynthesisWithReview(t, *panel.SynthesisJobID, "No issues found.")
+		h.CaptureComments()
+		h.Poller.HandleReviewCompleted(jobtest.CiEvent(*panel.SynthesisJobID, "review.completed"))
+
+		require.Len(t, synced, 2)
+		assert.Equal(t, "success", synced[1].State)
+		assert.Equal(t, "Review complete", synced[1].Desc)
+	})
+
+	t.Run("missing checks permission warns once without failing commit status", func(t *testing.T) {
+		h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+		statuses := h.CaptureCommitStatuses()
+		errLog, err := events.NewErrorLog(filepath.Join(t.TempDir(), "errors.log"))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = errLog.Close() })
+		h.Poller.ErrorLog = errLog
+		h.Poller.SyncCheckRunFn = func(string, string, string, string) error {
+			return &googlegithub.ErrorResponse{
+				Response: &http.Response{StatusCode: http.StatusForbidden},
+				Message:  "Resource not accessible by integration",
+			}
+		}
+
+		require.NoError(t, h.Poller.callSetCommitStatus("acme/api", "sha-1", "pending", "Review in progress"))
+		require.NoError(t, h.Poller.callSetCommitStatus("acme/api", "sha-1", "success", "Review complete"))
+		assert.Len(t, *statuses, 2)
+		assert.Len(t, errLog.Recent(), 1, "missing Checks permission should warn once per repo")
+	})
+
+	t.Run("transient check sync failure does not fail commit status or cause duplicate status posts", func(t *testing.T) {
+		h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+		statuses := h.CaptureCommitStatuses()
+		h.Poller.SyncCheckRunFn = func(string, string, string, string) error {
+			return errors.New("checks API 500")
+		}
+
+		panel, synth, _ := h.seedCIPanelRun(t, "acme/api", 20, "sync-err-sha", "base..sync-err-sha",
+			[]jobtest.JobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "No issues found."}})
+		h.completeSynthesisWithReview(t, synth.ID, "No issues found.")
+		h.CaptureComments()
+		h.Poller.HandleReviewCompleted(jobtest.CiEvent(synth.ID, "review.completed"))
+
+		require.Len(t, *statuses, 1)
+		// Subsequent polls must not re-post the already-succeeded commit status.
+		for range 3 {
+			h.Poller.retryFinalPanelStatuses("acme/api")
+		}
+		assert.Len(t, *statuses, 1, "optional check sync failure must not trigger duplicate commit status posts")
+		_ = panel
+	})
 }
 
 func TestCIPollerProcessPR_SkipsConfiguredLabel(t *testing.T) {
@@ -2621,16 +2717,20 @@ func TestCIPollerProcessPR_ThrottlesRecentPR(t *testing.T) {
 	assert.Equal(storage.JobStatusCanceled, h.jobStatus(t, firstSynth.ID), "first synthesis canceled")
 	assert.Equal(storage.JobStatusCanceled, h.jobStatus(t, firstMembers[0].ID), "first member canceled")
 
-	require.Len(t, *captured, 1, "expected one deferred status")
-	assert.Equal("pending", (*captured)[0].State)
-	assert.Contains((*captured)[0].Desc, "Review deferred")
+	require.Len(t, *captured, 2, "expected canceled status for superseded head and deferred status for new head")
+	assert.Equal("first-sha", (*captured)[0].SHA)
+	assert.Equal("success", (*captured)[0].State)
+	assert.Equal("Review canceled: superseded by new commit", (*captured)[0].Desc)
+	assert.Equal("second-sha", (*captured)[1].SHA)
+	assert.Equal("pending", (*captured)[1].State)
+	assert.Contains((*captured)[1].Desc, "Review deferred")
 
 	for range 3 {
 		require.NoError(t, h.Poller.ProcessPR(
 			t.Context(), "acme/api",
 			GhPR{Number: 70, HeadRefOid: "second-sha", BaseRefName: "main"}, h.Cfg))
 	}
-	require.Len(t, *captured, 1, "repeated polls must publish the deferred status only once")
+	require.Len(t, *captured, 2, "repeated polls must publish the deferred and canceled statuses only once")
 
 	// A third poll inside the same throttle window must still be throttled even
 	// though the first active run was retired.
@@ -3413,12 +3513,15 @@ func TestCIPollerProcessPR_NoAgentStillSupersedes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(rows, "stale prior mapping deleted")
 
-	// No fresh panel for the new HEAD, and the no-agent status is reported.
+	// No fresh panel for the new HEAD; old head is canceled and new head reports no-agent error.
 	assert.False(h.hasPanel(t, "acme/api", 92, "new-sha"), "no panel for unreviewable new HEAD")
-	require.Len(t, *statuses, 1, "expected 1 status call")
-	assert.Equal("error", (*statuses)[0].State)
-	assert.Equal("new-sha", (*statuses)[0].SHA)
-	assert.Contains((*statuses)[0].Desc, "agent")
+	require.Len(t, *statuses, 2, "expected canceled status for old head and error status for new head")
+	assert.Equal("old-sha", (*statuses)[0].SHA)
+	assert.Equal("success", (*statuses)[0].State)
+	assert.Equal("Review canceled: superseded by new commit", (*statuses)[0].Desc)
+	assert.Equal("error", (*statuses)[1].State)
+	assert.Equal("new-sha", (*statuses)[1].SHA)
+	assert.Contains((*statuses)[1].Desc, "agent")
 	_ = priorPanel
 }
 

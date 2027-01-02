@@ -71,10 +71,10 @@ Before enabling the CI poller, understand the following:
     immediately but executed up to 4 at a time. A panel consumes normal worker
     capacity as its members run. A 2 type x 2 agent matrix creates 4 members
     plus 1 synthesis parent.
-- **PR comments include panel metadata.** Comments include a footer with the
-    panel name, synthesis job, member reviewers, statuses, runtimes, and
-    optional costs. When only some panel jobs have reported cost, the footer
-    marks the total as partial.
+- **PR comments include panel metadata.** Comments include a footer naming the
+    finished reviewers, any unfinished reviewers with their status, the
+    synthesis agent, runtimes, and optional costs. When only some panel jobs
+    have reported cost, the footer marks the total as partial.
 - **The daemon does not survive reboots.** Use `roborev daemon start` to run in
     the background, but you'll need a launchd agent (macOS) or systemd service
     (Linux) if you want it to start on boot.
@@ -372,10 +372,12 @@ changed outside roborev stays changed until then.
 
 Marking a draft ready, or removing the matching label, makes the same PR head
 eligible on the next poll without a push, subject to the existing throttle,
-quiet-hours, author, branch, and deduplication gates. Draft skipping does not
-cancel active reviews or replace completed reviews. Explicit reruns keep their
-existing behavior. A PR marked ready can retain its previous skip status until
-the poller next observes the change.
+quiet-hours, author, branch, and deduplication gates. When that commit is
+reviewed, roborev replaces the stale `skipped` `roborev` check run with an
+in-progress check and updates it to the review's final conclusion when finished.
+Draft skipping does not cancel active reviews or replace completed reviews.
+Explicit reruns keep their existing behavior. A PR marked ready can retain its
+previous skip status until the poller next observes the change.
 
 ## Setup with Personal Auth
 
@@ -448,16 +450,24 @@ The status context is `roborev` and progresses through these states:
 | State | When |
 |-------|------|
 | `pending` | A panel is queued, running, throttled, or deferred for retry |
-| `success` | Review execution completed, including reviews with findings or comments intentionally suppressed by display policy |
+| `success` | Review execution completed (including reviews with findings or suppressed comments), skipped, or canceled because the commit was superseded or the PR closed |
 | `failure` | At least one member failed to run for a genuine reason while another member still produced usable review output |
-| `error` | No reviewer produced usable output and no retry remains, or no agent is available |
+| `error` | No reviewer produced usable output and no retry remains, no agent is available, or a panel run was canceled directly |
 
 Skipped PRs, whether from `skip_drafts`, `skip_labels`, the
 [author and branch filters](#filtering-which-prs-get-reviewed), or a change that
 leaves no reviewer anything to review, get a `success` commit status that names
 the skip reason, because commit statuses do not have a skipped state. With
 GitHub App authentication the poller also creates a roborev check run that
-completes with a `skipped` conclusion.
+completes with a `skipped` conclusion, and updates that check run if the same
+commit is later reviewed.
+
+Canceled panel runs also publish a terminal commit status when no other active
+or finalized review owns that commit: superseded commits and closed PRs receive
+a `success` status naming the cancellation reason, while directly canceled runs
+receive an `error` status (`Review canceled`) so canceling an active review does
+not satisfy a required status check. If a `roborev` check run already exists on
+that commit, it is updated with a `cancelled` conclusion.
 
 Status checks require **Commit statuses: Read and write**. Skipped checks also
 require **Checks: Read and write**. The setup guide above includes both

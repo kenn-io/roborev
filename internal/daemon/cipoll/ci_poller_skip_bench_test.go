@@ -32,7 +32,7 @@ func BenchmarkCIPollSkippedPRs(b *testing.B) {
 					fmt.Fprint(w, `{"statuses":[{"context":"roborev","state":"success","description":"Review skipped: draft"}]}`)
 				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/check-runs"):
 					reads.Add(1)
-					fmt.Fprint(w, `{"check_runs":[{"conclusion":"skipped","output":{"summary":"Review skipped: draft"}}]}`)
+					fmt.Fprint(w, `{"check_runs":[{"id":1,"status":"completed","conclusion":"skipped","output":{"summary":"Review skipped: draft"}}]}`)
 				default:
 					b.Errorf("unexpected GitHub request: %s %s", r.Method, r.URL.Path)
 					http.NotFound(w, r)
@@ -49,7 +49,7 @@ func BenchmarkCIPollSkippedPRs(b *testing.B) {
 				if err != nil {
 					return err
 				}
-				return client.EnsureSkippedCheckRun(b.Context(), repo, sha, summary)
+				return client.EnsureSkippedCheckRun(b.Context(), repo, sha, 0, summary)
 			}
 			require.NoError(b, h.Poller.PollRepo(b.Context(), "acme/api", h.Cfg))
 			require.Equal(b, int64(2*n), reads.Swap(0), "warm poll reads both GitHub channels")

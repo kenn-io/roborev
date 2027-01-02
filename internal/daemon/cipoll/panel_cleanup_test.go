@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"strings"
 	"testing"
+	"time"
 	"uuid"
 
 	"github.com/stretchr/testify/assert"
@@ -99,6 +100,7 @@ func (h *ciPollerHarness) backdateJobStartedAt(t *testing.T, jobID int64) {
 func TestSupersedePriorPanels(t *testing.T) {
 	assert := assert.New(t)
 	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+	statuses := h.CaptureCommitStatuses()
 	broadcaster := events.NewBroadcaster()
 	_, events := broadcaster.Subscribe("")
 	h.Poller.Broadcaster = broadcaster
@@ -148,6 +150,12 @@ func TestSupersedePriorPanels(t *testing.T) {
 	assert.Equal(members[0].ID, memberEvent.JobID)
 	assert.True(memberEvent.SuppressHooks, "CI maintenance events must not introduce hook executions")
 	jobtest.AssertPanelRetireReason(t, h.DB, panel.ID, "superseded")
+	assert.Equal([]jobtest.CapturedStatus{{
+		Repo:  "acme/api",
+		SHA:   "oldsha",
+		State: "success",
+		Desc:  "Review canceled: superseded by new commit",
+	}}, *statuses, "superseded commit must receive a terminal canceled status")
 }
 
 // TestExpireTimedOutPanelsLeavesRunAlone covers sweeps that must not expire an
@@ -287,6 +295,7 @@ func TestExpireTimedOutPanels(t *testing.T) {
 func TestCleanupClosedPRPanels(t *testing.T) {
 	assert := assert.New(t)
 	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+	statuses := h.CaptureCommitStatuses()
 	h.Poller.IsPROpenFn = func(string, int) bool { return false } // PR is closed
 	broadcaster := events.NewBroadcaster()
 	_, events := broadcaster.Subscribe("")
@@ -322,6 +331,12 @@ func TestCleanupClosedPRPanels(t *testing.T) {
 	assert.Equal("review.canceled", memberEvent.Type)
 	assert.Equal(members[0].ID, memberEvent.JobID)
 	assert.True(memberEvent.SuppressHooks, "CI maintenance events must not introduce hook executions")
+	assert.Equal([]jobtest.CapturedStatus{{
+		Repo:  "acme/api",
+		SHA:   "headsha",
+		State: "success",
+		Desc:  "Review canceled: pull request closed",
+	}}, *statuses, "closed PR commit must receive a terminal canceled status")
 }
 
 // TestCleanupClosedPRPanelsKeepsOpenPR verifies a still-open PR's run is left
@@ -341,4 +356,139 @@ func TestCleanupClosedPRPanelsKeepsOpenPR(t *testing.T) {
 	rows, err := cistore.GetActivePanelsForPR(h.DB, "acme/api", 11)
 	require.NoError(t, err)
 	assert.Len(t, rows, 1, "open-PR mapping kept")
+}
+
+func TestSupersedeDeferredPanelClearsPendingStatusOnce(t *testing.T) {
+	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+	statuses := h.CaptureCommitStatuses()
+
+	panel, synth, _ := h.seedBlockedPanelRun(t, "acme/api", 12, "oldsha", "base..oldsha",
+		[]jobtest.JobSpec{{Agent: "test", ReviewType: "review", Status: "failed", Error: "provider 503"}})
+	h.markJobCanceled(t, synth.ID, "deferred")
+	require.NoError(t, cistore.DeferReviewAttempt(h.DB, "acme/api", 12, "oldsha", "transient", "provider 503", &panel.PanelRunUUID, time.Now().Add(time.Minute), false))
+	require.NoError(t, cistore.MarkPanelRetired(h.DB, panel.ID, cistore.PanelRetireReasonDeferredRetry))
+
+	require.NoError(t, h.Poller.supersedePriorPanelsContext(t.Context(), "acme/api", 12, "sha2", true))
+	assert.Equal(t, []jobtest.CapturedStatus{{
+		Repo:  "acme/api",
+		SHA:   "oldsha",
+		State: "success",
+		Desc:  "Review canceled: superseded by new commit",
+	}}, *statuses)
+
+	*statuses = nil
+	require.NoError(t, h.Poller.supersedePriorPanelsContext(t.Context(), "acme/api", 12, "sha3", true))
+	assert.Empty(t, *statuses, "already-cleared superseded commit must not receive duplicate statuses")
+}
+
+func TestSupersedeDoesNotOverwritePostedReviewStatus(t *testing.T) {
+	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+	statuses := h.CaptureCommitStatuses()
+
+	// Prior posted review on oldsha, retired by an explicit rerun that later gets superseded.
+	postedPanel, _, _ := h.seedCIPanelRun(t, "acme/api", 13, "oldsha", "base..oldsha",
+		[]jobtest.JobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "No issues found."}})
+	require.NoError(t, cistore.MarkPanelPosted(h.DB, postedPanel.ID, cistore.PanelOutcomeReviewPosted, "success", "Review complete"))
+	_, err := h.DB.ExecContext(t.Context(), `UPDATE ci_pr_panels SET retired_at = datetime('now') WHERE id = ?`, postedPanel.ID)
+	require.NoError(t, err)
+
+	_, _, _ = h.seedBlockedPanelRun(t, "acme/api", 13, "oldsha", "base..oldsha",
+		[]jobtest.JobSpec{{Agent: "test", ReviewType: "review"}})
+
+	require.NoError(t, h.Poller.supersedePriorPanelsContext(t.Context(), "acme/api", 13, "newsha", true))
+	assert.Empty(t, *statuses, "must not overwrite an already-posted review status on oldsha")
+}
+
+func TestCancelClosedPRWithDeferredAndActiveRetryPublishesStatus(t *testing.T) {
+	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+	h.Poller.IsPROpenFn = func(string, int) bool { return false }
+	statuses := h.CaptureCommitStatuses()
+
+	// Seed a retired deferred_retry panel followed by an active retry panel on the same SHA.
+	deferred, deferredSynth, _ := h.seedBlockedPanelRun(t, "acme/api", 14, "retrysha", "base..retrysha",
+		[]jobtest.JobSpec{{Agent: "test", ReviewType: "review", Status: "failed", Error: "provider 503"}})
+	h.markJobCanceled(t, deferredSynth.ID, "deferred")
+	require.NoError(t, cistore.MarkPanelRetired(h.DB, deferred.ID, cistore.PanelRetireReasonDeferredRetry))
+
+	_, _, _ = h.seedBlockedPanelRun(t, "acme/api", 14, "retrysha", "base..retrysha",
+		[]jobtest.JobSpec{{Agent: "test", ReviewType: "review"}})
+
+	h.Poller.CleanupClosedPRPanels(t.Context(), "acme/api", map[int]bool{})
+	assert.Equal(t, []jobtest.CapturedStatus{{
+		Repo:  "acme/api",
+		SHA:   "retrysha",
+		State: "success",
+		Desc:  "Review canceled: pull request closed",
+	}}, *statuses, "closing a PR with both deferred and active rows on one SHA must publish canceled status")
+}
+
+func TestCanceledStatusGuardsAgainstFailureOutcomeAndSiblingPR(t *testing.T) {
+	t.Run("canceling rerun does not overwrite prior giveup_posted failure", func(t *testing.T) {
+		h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+		statuses := h.CaptureCommitStatuses()
+
+		failedPanel, _, _ := h.seedCIPanelRun(t, "acme/api", 15, "failsha", "base..failsha",
+			[]jobtest.JobSpec{{Agent: "test", ReviewType: "review", Status: "failed", Error: "boom"}})
+		require.NoError(t, cistore.MarkPanelPosted(h.DB, failedPanel.ID, cistore.PanelOutcomeGiveupPosted, "error", "All reviews failed"))
+		_, err := h.DB.ExecContext(t.Context(), `UPDATE ci_pr_panels SET retired_at = datetime('now') WHERE id = ?`, failedPanel.ID)
+		require.NoError(t, err)
+
+		_, rerunSynth, _ := h.seedBlockedPanelRun(t, "acme/api", 15, "failsha", "base..failsha",
+			[]jobtest.JobSpec{{Agent: "test", ReviewType: "review"}})
+		h.markJobCanceled(t, rerunSynth.ID, "user canceled")
+		h.Poller.HandleReviewCanceled(jobtest.CiEvent(rerunSynth.ID, "review.canceled"))
+
+		assert.Empty(t, *statuses, "must not clobber a prior giveup_posted error status")
+	})
+
+	t.Run("closing PR 7 does not overwrite PR 8 sharing the same head SHA", func(t *testing.T) {
+		h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+		h.Poller.IsPROpenFn = func(_ string, pr int) bool { return pr == 8 }
+		statuses := h.CaptureCommitStatuses()
+
+		_, _, _ = h.seedBlockedPanelRun(t, "acme/api", 7, "sharedsha", "base..sharedsha",
+			[]jobtest.JobSpec{{Agent: "test", ReviewType: "review"}})
+		pr8Panel, _, _ := h.seedCIPanelRun(t, "acme/api", 8, "sharedsha", "base..sharedsha",
+			[]jobtest.JobSpec{{Agent: "test", ReviewType: "review", Status: "done", Output: "finding"}})
+		require.NoError(t, cistore.MarkPanelPosted(h.DB, pr8Panel.ID, cistore.PanelOutcomeReviewPosted, "failure", "Review failed"))
+
+		h.Poller.CleanupClosedPRPanels(t.Context(), "acme/api", map[int]bool{8: true})
+		assert.Empty(t, *statuses, "closing PR 7 must not overwrite PR 8's commit status on the same SHA")
+	})
+}
+
+func TestCanceledStatusRetriesAfterTransientGitHubError(t *testing.T) {
+	h := newCIPollerHarness(t, "https://github.com/acme/api.git")
+	h.Poller.IsPROpenFn = func(string, int) bool { return false }
+
+	attempts := 0
+	var delivered []jobtest.CapturedStatus
+	h.Poller.SetCommitStatusFn = func(repo, sha, state, desc string) error {
+		attempts++
+		if attempts == 1 {
+			return assert.AnError
+		}
+		delivered = append(delivered, jobtest.CapturedStatus{Repo: repo, SHA: sha, State: state, Desc: desc})
+		return nil
+	}
+
+	_, _, _ = h.seedBlockedPanelRun(t, "acme/api", 16, "retry-5xx-sha", "base..retry-5xx-sha",
+		[]jobtest.JobSpec{{Agent: "test", ReviewType: "review"}})
+
+	h.Poller.CleanupClosedPRPanels(t.Context(), "acme/api", map[int]bool{})
+	assert.Equal(t, 1, attempts)
+	assert.Empty(t, delivered)
+
+	// Next poll retries the persisted canceled status and acknowledges it.
+	h.Poller.retryFinalPanelStatuses("acme/api")
+	assert.Equal(t, []jobtest.CapturedStatus{{
+		Repo:  "acme/api",
+		SHA:   "retry-5xx-sha",
+		State: "success",
+		Desc:  "Review canceled: pull request closed",
+	}}, delivered)
+
+	// Subsequent retry pass is a no-op once delivered.
+	h.Poller.retryFinalPanelStatuses("acme/api")
+	assert.Equal(t, 2, attempts)
 }

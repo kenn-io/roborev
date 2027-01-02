@@ -114,6 +114,8 @@ func AgentEnvVar(agentName string) string {
 		return "GITHUB_TOKEN"
 	case "kilo":
 		return "ANTHROPIC_API_KEY"
+	case "droid":
+		return "FACTORY_API_KEY"
 	case "grok":
 		return "XAI_API_KEY"
 	default:

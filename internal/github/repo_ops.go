@@ -248,35 +248,49 @@ func (c *Client) EnsureSkippedCommitStatus(ctx context.Context, ghRepo, sha, des
 }
 
 // EnsureSkippedCheckRun creates a completed roborev check run with a skipped
-// conclusion unless an equivalent check already exists for the commit.
-func (c *Client) EnsureSkippedCheckRun(ctx context.Context, ghRepo, sha, summary string) error {
+// conclusion unless the latest roborev check run for the commit already
+// matches. When an in-progress roborev check run exists, it is updated to
+// skipped rather than left running.
+func (c *Client) EnsureSkippedCheckRun(ctx context.Context, ghRepo, sha string, appID int64, summary string) error {
 	owner, repo, err := parseRepo(ghRepo)
 	if err != nil {
 		return err
 	}
 
 	const checkName = "roborev"
-	runs, _, err := readGitHub(ctx, "list check runs", func() (*googlegithub.ListCheckRunsResults, *googlegithub.Response, error) {
-		return c.api.Checks.ListCheckRunsForRef(
-			ctx, owner, repo, sha,
-			&googlegithub.ListCheckRunsOptions{
-				CheckName: ptr(checkName),
-				Status:    ptr("completed"),
-				Filter:    ptr("latest"),
-			},
-		)
-	})
+	existing, err := c.latestCheckRun(ctx, owner, repo, sha, checkName, appID)
 	if err != nil {
 		return err
 	}
-	for _, run := range runs.CheckRuns {
-		if run.GetConclusion() == "skipped" &&
-			run.GetOutput().GetSummary() == summary {
-			return nil
-		}
+	if existing != nil &&
+		existing.GetStatus() == "completed" &&
+		existing.GetConclusion() == "skipped" &&
+		existing.GetOutput().GetSummary() == summary {
+		return nil
 	}
 
 	completedAt := &googlegithub.Timestamp{Time: time.Now().UTC()}
+	output := &googlegithub.CheckRunOutput{
+		Title:   ptr("Review skipped"),
+		Summary: ptr(summary),
+	}
+	if existing != nil && existing.GetStatus() != "completed" && existing.GetID() > 0 {
+		_, _, err = c.api.Checks.UpdateCheckRun(
+			ctx, owner, repo, existing.GetID(),
+			googlegithub.UpdateCheckRunOptions{
+				Name:        checkName,
+				Status:      ptr("completed"),
+				Conclusion:  ptr("skipped"),
+				CompletedAt: completedAt,
+				Output:      output,
+			},
+		)
+		if err != nil {
+			return fmt.Errorf("update skipped check run: %w", err)
+		}
+		return nil
+	}
+
 	_, _, err = c.api.Checks.CreateCheckRun(
 		ctx, owner, repo,
 		googlegithub.CreateCheckRunOptions{
@@ -285,16 +299,136 @@ func (c *Client) EnsureSkippedCheckRun(ctx context.Context, ghRepo, sha, summary
 			Status:      ptr("completed"),
 			Conclusion:  ptr("skipped"),
 			CompletedAt: completedAt,
-			Output: &googlegithub.CheckRunOutput{
-				Title:   ptr("Review skipped"),
-				Summary: ptr(summary),
-			},
+			Output:      output,
 		},
 	)
 	if err != nil {
 		return fmt.Errorf("create skipped check run: %w", err)
 	}
 	return nil
+}
+
+// SyncExistingCheckRun updates or replaces an existing roborev check run on sha
+// (for example, a prior skipped check run on a draft PR that was marked ready)
+// to match a review's commit status. When no roborev check run exists on sha,
+// it is a no-op so normal reviews do not create duplicate check entries.
+func (c *Client) SyncExistingCheckRun(ctx context.Context, ghRepo, sha string, appID int64, state, description string) error {
+	targetStatus, targetConclusion, targetTitle, ok := checkRunForCommitStatus(state, description)
+	if !ok {
+		return nil
+	}
+	owner, repo, err := parseRepo(ghRepo)
+	if err != nil {
+		return err
+	}
+
+	const checkName = "roborev"
+	existing, err := c.latestCheckRun(ctx, owner, repo, sha, checkName, appID)
+	if err != nil || existing == nil {
+		return err
+	}
+	if existing.GetStatus() == targetStatus &&
+		existing.GetConclusion() == targetConclusion &&
+		existing.GetOutput().GetSummary() == description {
+		return nil
+	}
+
+	now := &googlegithub.Timestamp{Time: time.Now().UTC()}
+	output := &googlegithub.CheckRunOutput{
+		Title:   ptr(targetTitle),
+		Summary: ptr(description),
+	}
+
+	// Moving a completed check run back to queued/in_progress requires clearing
+	// its conclusion, which go-github's omitempty UpdateCheckRunOptions cannot
+	// encode as JSON null. Create a fresh check run so the newest check reflects
+	// the active review.
+	if targetStatus != "completed" && existing.GetStatus() == "completed" {
+		opts := googlegithub.CreateCheckRunOptions{
+			Name:    checkName,
+			HeadSHA: sha,
+			Status:  ptr(targetStatus),
+			Output:  output,
+		}
+		if targetStatus == "in_progress" {
+			opts.StartedAt = now
+		}
+		_, _, err = c.api.Checks.CreateCheckRun(ctx, owner, repo, opts)
+		if err != nil {
+			return fmt.Errorf("create check run: %w", err)
+		}
+		return nil
+	}
+
+	opts := googlegithub.UpdateCheckRunOptions{
+		Name:   checkName,
+		Status: ptr(targetStatus),
+		Output: output,
+	}
+	if targetStatus == "completed" {
+		opts.Conclusion = ptr(targetConclusion)
+		opts.CompletedAt = now
+	}
+	_, _, err = c.api.Checks.UpdateCheckRun(ctx, owner, repo, existing.GetID(), opts)
+	if err != nil {
+		return fmt.Errorf("update check run: %w", err)
+	}
+	return nil
+}
+
+func (c *Client) latestCheckRun(ctx context.Context, owner, repo, sha, checkName string, appID int64) (*googlegithub.CheckRun, error) {
+	// Use filter=all and pick the highest check run ID rather than relying on
+	// filter=latest (which GitHub orders by completed_at, ambiguous when an
+	// in_progress/queued check has completed_at=null alongside an older
+	// completed check).
+	opts := &googlegithub.ListCheckRunsOptions{
+		CheckName: ptr(checkName),
+		Filter:    ptr("all"),
+	}
+	opts.PerPage = 100
+	if appID > 0 {
+		opts.AppID = ptr(appID)
+	}
+	var latest *googlegithub.CheckRun
+	for {
+		runs, resp, err := readGitHub(ctx, "list check runs", func() (*googlegithub.ListCheckRunsResults, *googlegithub.Response, error) {
+			return c.api.Checks.ListCheckRunsForRef(ctx, owner, repo, sha, opts)
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, run := range runs.CheckRuns {
+			if appID > 0 && run.GetApp() != nil && run.GetApp().GetID() != 0 && run.GetApp().GetID() != appID {
+				continue
+			}
+			if latest == nil || run.GetID() > latest.GetID() {
+				latest = run
+			}
+		}
+		if resp == nil || resp.NextPage == 0 {
+			return latest, nil
+		}
+		opts.Page = resp.NextPage
+	}
+}
+
+func checkRunForCommitStatus(state, description string) (status, conclusion, title string, ok bool) {
+	if strings.HasPrefix(description, "Review canceled") {
+		return "completed", "cancelled", "Review canceled", true
+	}
+	switch state {
+	case "pending":
+		if strings.HasPrefix(description, "Review deferred") || strings.HasPrefix(description, "Review pending") {
+			return "queued", "", "Review queued", true
+		}
+		return "in_progress", "", "Review in progress", true
+	case "success":
+		return "completed", "success", "Review complete", true
+	case "failure", "error":
+		return "completed", "failure", "Review failed", true
+	default:
+		return "", "", "", false
+	}
 }
 
 func CloneURLForBase(ghRepo, rawBase string) (string, error) {

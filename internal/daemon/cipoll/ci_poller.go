@@ -148,6 +148,7 @@ type CIPoller struct {
 	SetCommitStatusFn   func(ghRepo, sha, state, description string) error
 	SetBranchStatusFn   func(ghRepo, sha, state, description string) error
 	SetSkippedCheckFn   func(ghRepo, sha, summary string) error
+	SyncCheckRunFn      func(ghRepo, sha, state, description string) error
 	AgentResolverFn     func(name string) (string, error)      // returns resolved agent name
 	JobCancelFn         func(jobID int64)                      // kills running worker process (optional)
 	IsPROpenFn          func(ghRepo string, prNumber int) bool // checks if a PR is still open
@@ -1098,6 +1099,38 @@ func (p *CIPoller) planCIPanel(
 		plan.synthOpts.Experiment = assignment
 	}
 	return plan, nil
+}
+
+// publishCanceledPanelStatus records and attempts delivery of a terminal
+// canceled status for a retired panel unless any PR in ghRepo already has a
+// finalized or active panel on sha. Recording the status on the retired row
+// ensures transient GitHub failures or daemon restarts retry delivery on
+// subsequent polls.
+func (p *CIPoller) publishCanceledPanelStatus(panelID int64, ghRepo, sha, state, description string) {
+	if sha == "" {
+		return
+	}
+	blocked, err := cistore.HasFinalizedOrActiveCIPanelForSHA(p.Db, ghRepo, sha)
+	if err != nil {
+		log.Printf("CI poller: error checking existing panels before setting canceled status for %s@%s: %v",
+			ghRepo, gitpkg.ShortSHA(sha), err)
+		return
+	}
+	if blocked {
+		if err := cistore.MarkCIPanelFinalStatusSent(p.Db, panelID); err != nil {
+			log.Printf("CI poller: error clearing superseded canceled status for panel %d: %v", panelID, err)
+		}
+		return
+	}
+	if err := cistore.RecordRetiredPanelFinalStatus(p.Db, panelID, state, description); err != nil {
+		log.Printf("CI poller: error recording canceled status for panel %d (%s@%s): %v",
+			panelID, ghRepo, gitpkg.ShortSHA(sha), err)
+		return
+	}
+	p.deliverRetiredPanelFinalStatus(cistore.CIPanelFinalStatus{
+		PanelID: panelID, GithubRepo: ghRepo, HeadSHA: sha,
+		State: state, Description: description,
+	})
 }
 
 // Reruns and their retries keep a delivered result visible. Canceling a retry
@@ -2721,9 +2754,10 @@ func (p *CIPoller) HandleReviewFailed(event daemonapi.Event) {
 }
 
 // HandleReviewCanceled retires an active CI panel mapping for a canceled
-// synthesis parent without posting. Supersede/closed-PR cleanup normally makes
-// the mapping non-postable before canceling, but direct user/API cancellation
-// can otherwise leave an active unposted row that suppresses future polls.
+// synthesis parent without posting and replaces its pending commit status with
+// a canceled status. Supersede/closed-PR cleanup retires the mapping before
+// canceling and sets its own reason-specific status, so HandleReviewCanceled
+// only publishes a generic canceled status for direct cancellations.
 func (p *CIPoller) HandleReviewCanceled(event daemonapi.Event) {
 	if event.Type != "review.canceled" {
 		return
@@ -2737,7 +2771,16 @@ func (p *CIPoller) HandleReviewCanceled(event daemonapi.Event) {
 		log.Printf("CI poller: error checking canceled CI panel for job %d: %v", event.JobID, err)
 		return
 	}
+	if row.PostedAt != nil {
+		return
+	}
+	shouldSetStatus := row.RetiredAt == nil || row.RetireReason == cistore.PanelRetireReasonCanceled
 	p.retirePanelAndDeleteAttempt(row, cistore.PanelRetireReasonCanceled)
+	if shouldSetStatus {
+		// Use "error" (matching default-branch reviews) so canceling a live PR
+		// review does not satisfy a required status check on the current head.
+		p.publishCanceledPanelStatus(row.ID, row.GithubRepo, row.HeadSHA, "error", "Review canceled")
+	}
 }
 
 // routePanelEvent posts a panel run when jobID is its synthesis parent. Member
@@ -2760,10 +2803,50 @@ func (p *CIPoller) retryFinalPanelStatuses(ghRepo string) {
 	statuses, err := cistore.GetCIPanelFinalStatuses(p.Db, ghRepo)
 	if err != nil {
 		log.Printf("CI poller: error listing final status deliveries for %s: %v", ghRepo, err)
+	} else {
+		for _, status := range statuses {
+			p.deliverPanelFinalStatus(status)
+		}
+	}
+	retired, err := cistore.GetRetiredPanelFinalStatuses(p.Db, ghRepo)
+	if err != nil {
+		log.Printf("CI poller: error listing retired final status deliveries for %s: %v", ghRepo, err)
 		return
 	}
-	for _, status := range statuses {
-		p.deliverPanelFinalStatus(status)
+	for _, status := range retired {
+		p.deliverRetiredPanelFinalStatus(status)
+	}
+}
+
+func (p *CIPoller) deliverRetiredPanelFinalStatus(status cistore.CIPanelFinalStatus) {
+	won, err := cistore.ClaimRetiredPanelFinalStatus(p.Db, status.PanelID, panelPostingStaleWindow)
+	if err != nil {
+		log.Printf("CI poller: error claiming retired panel %d final status: %v", status.PanelID, err)
+		return
+	}
+	if !won {
+		return
+	}
+	defer p.releasePanelClaim(status.PanelID)
+	blocked, err := cistore.HasFinalizedOrActiveCIPanelForSHA(p.Db, status.GithubRepo, status.HeadSHA)
+	if err != nil {
+		log.Printf("CI poller: error checking existing panels for retired status %s@%s: %v",
+			status.GithubRepo, gitpkg.ShortSHA(status.HeadSHA), err)
+		return
+	}
+	if blocked {
+		if err := cistore.MarkCIPanelFinalStatusSent(p.Db, status.PanelID); err != nil {
+			log.Printf("CI poller: error clearing superseded retired status for panel %d: %v", status.PanelID, err)
+		}
+		return
+	}
+	if err := p.callSetCommitStatus(status.GithubRepo, status.HeadSHA, status.State, status.Description); err != nil {
+		log.Printf("CI poller: failed to set canceled status for %s@%s: %v",
+			status.GithubRepo, gitpkg.ShortSHA(status.HeadSHA), err)
+		return
+	}
+	if err := cistore.MarkCIPanelFinalStatusSent(p.Db, status.PanelID); err != nil {
+		log.Printf("CI poller: error acknowledging retired panel %d final status: %v", status.PanelID, err)
 	}
 }
 
@@ -2864,6 +2947,7 @@ func (p *CIPoller) guardPanelPostTarget(ctx context.Context, row *cistore.CIPane
 		log.Printf("CI poller: PR %s#%d is closed/merged, abandoning panel %d",
 			row.GithubRepo, row.PRNumber, row.ID)
 		p.retirePanelAndDeleteAttempt(row, cistore.PanelRetireReasonClosedPR)
+		p.publishCanceledPanelStatus(row.ID, row.GithubRepo, row.HeadSHA, "success", "Review canceled: pull request closed")
 		return false
 	}
 	if !target.Merged && target.HeadSHA != "" && !strings.EqualFold(target.HeadSHA, row.HeadSHA) {
@@ -2885,6 +2969,7 @@ func (p *CIPoller) guardPanelPostTarget(ctx context.Context, row *cistore.CIPane
 				log.Printf("CI poller: error deleting stale-head review attempt for %s#%d@%s: %v",
 					row.GithubRepo, row.PRNumber, gitpkg.ShortSHA(row.HeadSHA), err)
 			}
+			p.publishCanceledPanelStatus(row.ID, row.GithubRepo, row.HeadSHA, "success", "Review canceled: superseded by new commit")
 			return false
 		}
 		// Zero rows: either the quiet-hours flag won the race or the row
@@ -3336,11 +3421,24 @@ func (p *CIPoller) supersedePriorPanelsContext(ctx context.Context, ghRepo strin
 	if err != nil {
 		return fmt.Errorf("list panels for supersede cleanup: %w", err)
 	}
+	type pendingCancelStatus struct {
+		panelID int64
+		sha     string
+	}
 	var cleanupErrors []error
+	var toClear []pendingCancelStatus
+	seenSHAs := make(map[string]bool)
 	for i := range rows {
 		row := &rows[i]
 		if row.RetiredAt == nil && (!includeActive || row.HeadSHA == newHeadSHA) {
 			continue
+		}
+		wasActive := row.RetiredAt == nil
+		hadPendingDeferred := false
+		if row.HeadSHA != newHeadSHA && row.RetireReason == cistore.PanelRetireReasonDeferredRetry {
+			if attempt, err := cistore.GetReviewAttempt(p.Db, ghRepo, prNumber, row.HeadSHA); err == nil && attempt != nil && attempt.State != "done" {
+				hadPendingDeferred = true
+			}
 		}
 		synth, err := p.Db.GetSynthesisJob(row.PanelRunUUID)
 		if err != nil {
@@ -3365,11 +3463,21 @@ func (p *CIPoller) supersedePriorPanelsContext(ctx context.Context, ghRepo strin
 				continue
 			}
 			p.recordPollResult(ghRepo, prNumber, row.HeadSHA, nil)
+			if (wasActive || len(canceled) > 0 || hadPendingDeferred) && !seenSHAs[row.HeadSHA] {
+				seenSHAs[row.HeadSHA] = true
+				toClear = append(toClear, pendingCancelStatus{panelID: row.ID, sha: row.HeadSHA})
+			}
 		}
 		if len(canceled) > 0 {
 			log.Printf("CI poller: canceled superseded panel run for %s#%d@%s",
 				ghRepo, prNumber, gitpkg.ShortSHA(row.HeadSHA))
 		}
+	}
+	// Publish after all rows for this PR are retired so a later active row on
+	// the same SHA (e.g., an active retry after a deferred_retry row) does not
+	// block clearing the commit's pending status.
+	for _, item := range toClear {
+		p.publishCanceledPanelStatus(item.panelID, ghRepo, item.sha, "success", "Review canceled: superseded by new commit")
 	}
 	return errors.Join(cleanupErrors...)
 }
@@ -3802,9 +3910,22 @@ func (p *CIPoller) cancelClosedPRPanelRuns(ctx context.Context, ghRepo string, p
 	if err != nil {
 		return fmt.Errorf("list unposted panels: %w", err)
 	}
+	type pendingCancelStatus struct {
+		panelID int64
+		sha     string
+	}
 	var cleanupErrors []error
+	var toClear []pendingCancelStatus
+	seenSHAs := make(map[string]bool)
 	for i := range rows {
 		row := &rows[i]
+		wasActive := row.RetiredAt == nil
+		hadPendingDeferred := false
+		if row.RetireReason == cistore.PanelRetireReasonDeferredRetry {
+			if attempt, err := cistore.GetReviewAttempt(p.Db, ghRepo, prNumber, row.HeadSHA); err == nil && attempt != nil && attempt.State != "done" {
+				hadPendingDeferred = true
+			}
+		}
 		synth, err := p.Db.GetSynthesisJob(row.PanelRunUUID)
 		if err != nil {
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("get synthesis for %s: %w", row.PanelRunUUID, err))
@@ -3823,7 +3944,16 @@ func (p *CIPoller) cancelClosedPRPanelRuns(ctx context.Context, ghRepo string, p
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("cancel run %s: %w", row.PanelRunUUID, err))
 			continue
 		}
+		if (wasActive || len(canceled) > 0 || hadPendingDeferred) && !seenSHAs[row.HeadSHA] {
+			seenSHAs[row.HeadSHA] = true
+			toClear = append(toClear, pendingCancelStatus{panelID: row.ID, sha: row.HeadSHA})
+		}
 		log.Printf("CI poller: canceled panel run for closed PR %s#%d", ghRepo, prNumber)
+	}
+	// Publish after all rows for this PR are retired so an active retry row
+	// after a retired deferred_retry row on the same SHA does not suppress it.
+	for _, item := range toClear {
+		p.publishCanceledPanelStatus(item.panelID, ghRepo, item.sha, "success", "Review canceled: pull request closed")
 	}
 	return errors.Join(cleanupErrors...)
 }
@@ -4104,11 +4234,25 @@ func (p *CIPoller) callPostPRComment(ctx context.Context, ghRepo string, prNumbe
 func (p *CIPoller) callSetCommitStatus(ghRepo, sha, state, description string) error {
 	p.Mu.Lock()
 	delete(p.skipPublished, ciSkipKey{ghRepo, sha, "status"})
+	delete(p.skipPublished, ciSkipKey{ghRepo, sha, "check"})
 	p.Mu.Unlock()
+	var err error
 	if p.SetCommitStatusFn != nil {
-		return p.SetCommitStatusFn(ghRepo, sha, state, description)
+		err = p.SetCommitStatusFn(ghRepo, sha, state, description)
+	} else {
+		err = p.setCommitStatus(ghRepo, sha, state, description)
 	}
-	return p.setCommitStatus(ghRepo, sha, state, description)
+	if err != nil {
+		return err
+	}
+	// Check-run synchronization is optional and best-effort: do not fail a
+	// commit status write that already succeeded on GitHub, or retry loops
+	// would keep posting duplicate commit statuses.
+	if syncErr := p.callSyncExistingCheckRun(ghRepo, sha, state, description); syncErr != nil {
+		log.Printf("CI poller: failed to sync check run for %s@%s: %v",
+			ghRepo, gitpkg.ShortSHA(sha), syncErr)
+	}
+	return nil
 }
 
 // startSkipPublish reports false when value is what this daemon last published
@@ -4159,13 +4303,32 @@ func (p *CIPoller) callSetSkippedCheck(ghRepo, sha, summary string) (err error) 
 		setCheck = p.setSkippedCheck
 	}
 	err = setCheck(ghRepo, sha, summary)
-	if apiErr, ok := errors.AsType[*googlegithub.ErrorResponse](err); ok && apiErr.Response != nil &&
-		apiErr.Response.StatusCode == http.StatusForbidden && strings.EqualFold(apiErr.Message, "Resource not accessible by integration") {
+	if isMissingChecksPermissionError(err) {
 		// Remember the denial for this head and reason so each poll doesn't retry the optional check.
 		p.warnMissingChecksPermission(ghRepo)
 		return nil
 	}
 	return err
+}
+
+func (p *CIPoller) callSyncExistingCheckRun(ghRepo, sha, state, description string) error {
+	syncCheck := p.SyncCheckRunFn
+	if syncCheck == nil {
+		syncCheck = p.syncExistingCheckRun
+	}
+	err := syncCheck(ghRepo, sha, state, description)
+	if isMissingChecksPermissionError(err) {
+		p.warnMissingChecksPermission(ghRepo)
+		return nil
+	}
+	return err
+}
+
+func isMissingChecksPermissionError(err error) bool {
+	apiErr, ok := errors.AsType[*googlegithub.ErrorResponse](err)
+	return ok && apiErr.Response != nil &&
+		apiErr.Response.StatusCode == http.StatusForbidden &&
+		strings.EqualFold(apiErr.Message, "Resource not accessible by integration")
 }
 
 func (p *CIPoller) warnMissingChecksPermission(ghRepo string) {
@@ -4417,18 +4580,50 @@ func (p *CIPoller) setCommitStatus(ghRepo, sha, state, description string) error
 	return client.SetCommitStatus(context.Background(), ghRepo, sha, state, description)
 }
 
+// githubAppClientForRepo returns a GitHub API client authenticated with a
+// GitHub App installation token for ghRepo. It reports ok=false when no App
+// installation is configured for ghRepo's owner so Checks API calls never fall
+// back to a personal token that GitHub rejects with 403.
+func (p *CIPoller) githubAppClientForRepo(ghRepo string) (*ghpkg.Client, bool, error) {
+	if p.TokenProvider == nil || p.CfgGetter == nil {
+		return nil, false, nil
+	}
+	owner, _, _ := strings.Cut(ghRepo, "/")
+	installationID := p.CfgGetter.Config().CI.InstallationIDForOwner(owner)
+	if installationID == 0 {
+		return nil, false, nil
+	}
+	token, err := p.TokenProvider.TokenForInstallation(context.Background(), installationID)
+	if err != nil {
+		return nil, false, err
+	}
+	client, err := ghpkg.NewClient(token, ghpkg.WithBaseURL(p.githubAPIBaseURL()))
+	if err != nil {
+		return nil, false, err
+	}
+	return client, true, nil
+}
+
 // setSkippedCheck publishes a real skipped conclusion through GitHub's Checks
 // API. GitHub only grants write access to this API to GitHub Apps, so personal
 // authentication still suppresses the review but cannot publish the check.
 func (p *CIPoller) setSkippedCheck(ghRepo, sha, summary string) error {
-	if p.TokenProvider == nil {
-		return nil
-	}
-	client, err := p.githubClientForRepo(ghRepo)
-	if err != nil {
+	client, ok, err := p.githubAppClientForRepo(ghRepo)
+	if err != nil || !ok {
 		return err
 	}
-	return client.EnsureSkippedCheckRun(context.Background(), ghRepo, sha, summary)
+	return client.EnsureSkippedCheckRun(context.Background(), ghRepo, sha, p.TokenProvider.AppID(), summary)
+}
+
+// syncExistingCheckRun updates or replaces an existing roborev check run on sha
+// (for example, a skipped check created while a PR was a draft) when the commit
+// later gets a real review status.
+func (p *CIPoller) syncExistingCheckRun(ghRepo, sha, state, description string) error {
+	client, ok, err := p.githubAppClientForRepo(ghRepo)
+	if err != nil || !ok {
+		return err
+	}
+	return client.SyncExistingCheckRun(context.Background(), ghRepo, sha, p.TokenProvider.AppID(), state, description)
 }
 
 func preparePanelReviewComment(cfg reviewpkg.CommentConfig, review *storage.Review) reviewpkg.PreparedComment {
@@ -4547,41 +4742,59 @@ func formatPanelSynthesis(job *storage.ReviewJob, synthesisAgent string, include
 	return strings.Join(parts, ", ")
 }
 
-// formatPanelReviewerNames names the reviewers that finished, followed by
-// counts for any that did not, e.g. "codex, codex (security); 1 failed".
+// formatPanelReviewerNames names the reviewers that finished, followed by any
+// that did not finish along with their status, e.g.
+// "codex, codex (security); gemini (security) skipped".
 // Repeated labels collapse to a count, e.g. "2x codex".
 func formatPanelReviewerNames(members []storage.BatchReviewResult) string {
-	var done []reviewpkg.ReviewResult
-	var rest []storage.BatchReviewResult
-	for _, m := range members {
-		if formatPanelReviewerStatus(m) == "done" {
-			done = append(done, reviewplan.ToReviewResult(m))
+	if len(members) == 0 {
+		return "none"
+	}
+	allResults := make([]reviewpkg.ReviewResult, len(members))
+	for i, m := range members {
+		allResults[i] = reviewplan.ToReviewResult(m)
+	}
+	allLabels := reviewpkg.SynthesisSourceLabels(allResults)
+	var doneLabels []string
+	var restEntries []string
+	for i, m := range members {
+		status := formatPanelReviewerStatus(m)
+		if status == "done" {
+			doneLabels = append(doneLabels, allLabels[i])
 		} else {
-			rest = append(rest, m)
+			restEntries = append(restEntries, allLabels[i]+" "+status)
 		}
 	}
-	if len(done) == 0 {
-		return formatPanelReviewerSummary(members)
+	doneText := collapsePanelLabels(doneLabels)
+	restText := collapsePanelLabels(restEntries)
+	switch {
+	case doneText == "":
+		return restText
+	case restText == "":
+		return doneText
+	default:
+		return doneText + "; " + restText
 	}
-	// Collapse repeated labels so large panels stay readable: "2x codex".
-	var labels []string
-	counts := make(map[string]int)
-	for _, label := range reviewpkg.SynthesisSourceLabels(done) {
-		if counts[label] == 0 {
-			labels = append(labels, label)
+}
+
+func collapsePanelLabels(items []string) string {
+	if len(items) == 0 {
+		return ""
+	}
+	var unique []string
+	counts := make(map[string]int, len(items))
+	for _, item := range items {
+		if counts[item] == 0 {
+			unique = append(unique, item)
 		}
-		counts[label]++
+		counts[item]++
 	}
-	for i, label := range labels {
-		if counts[label] > 1 {
-			labels[i] = fmt.Sprintf("%dx %s", counts[label], label)
+	for i, item := range unique {
+		if counts[item] > 1 {
+			unique[i] = fmt.Sprintf("%dx %s", counts[item], item)
 		}
 	}
-	names := strings.Join(labels, ", ")
-	if len(rest) == 0 {
-		return names
-	}
-	return names + "; " + strings.Join(formatPanelReviewerCounts(rest), ", ")
+	return strings.Join(unique, ", ")
 }
 
 func formatPanelReviewerSummary(members []storage.BatchReviewResult) string {
