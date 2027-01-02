@@ -1449,11 +1449,12 @@ set, it takes priority over the matrix fields for that repo.
 | `batch_timeout` | string | `"15m"` | Maximum time to wait for panel members before posting available results. Set `"0"` to disable. |
 | `complete_merged_reviews` | bool | `false` | Let queued and running reviews and scheduled retries finish and post after the PR merges. Global only. See [Reviews of merged PRs](#reviews-of-merged-prs). |
 
-Each run keeps its Codex home under `check_log_dir/<label>/.codex-run-v1-*/`. CI
-uses `job-<id>` as the default label. Session logs are in the `sessions/`
-directory there, and `roborev.json` records the label as `{"label":"team/case"}`
-for AgentsView to read. Label components may not begin with the reserved
-`.codex-run-v1-` prefix. Roborev does not prune these files.
+Each run keeps its session logs under
+`check_log_dir/<label>/.codex-run-v1-*/sessions/`. CI uses `job-<id>` as the
+default label. Beside them, `roborev.json` records the label as
+`{"label":"team/case"}` for AgentsView to read. The rest of the run's Codex home
+is deleted with its job. Label components may not begin with the reserved
+`.codex-run-v1-` prefix. Roborev does not prune the session logs.
 
 When `agents` is empty, the poller auto-detects the first available agent from:
 codex, claude-code, gemini, copilot, opencode, cursor, kiro, kilo, droid, pi,

@@ -87,32 +87,23 @@ func (s *CodexSandbox) prepare(repoPath string) (sandbox.Job, func(), error) {
 		Name: "codex", Upstream: upstream, Path: "/responses", EnvVar: "CODEX_PHANTOM",
 		Capture: []string{"/usr/bin/python3", "-I", "-c", `import json,sys; print(json.load(open(sys.argv[1]))` + credential + `)`, login},
 	}
-	homeDir, prefix := job.WorkDir, ".codex-home-"
-	if s.LogDir != "" {
-		label := filepath.Clean(s.Label)
-		if !filepath.IsAbs(s.LogDir) || !filepath.IsLocal(s.Label) || strings.TrimSpace(s.Label) != s.Label || strings.TrimSpace(label) != label {
-			return job, nil, fmt.Errorf("sandbox log directory must be absolute and label must be trimmed and local")
-		}
-		for component := range strings.SplitSeq(label, string(filepath.Separator)) {
-			if strings.HasPrefix(component, ".codex-run-v1-") {
-				return job, nil, fmt.Errorf("sandbox log label uses reserved prefix .codex-run-v1-")
-			}
-		}
-		homeDir, prefix = filepath.Join(s.LogDir, s.Label), ".codex-run-v1-"
-		if err := os.MkdirAll(homeDir, 0o700); err != nil {
-			return job, nil, fmt.Errorf("create sandbox log directory: %w", err)
-		}
-	}
-	home, err := os.MkdirTemp(homeDir, prefix)
+	home, err := os.MkdirTemp(job.WorkDir, ".codex-home-")
 	if err != nil {
 		return job, nil, fmt.Errorf("create sandbox Codex home: %w", err)
 	}
 	cleanup := func() { _ = os.RemoveAll(home) }
 	if s.LogDir != "" {
-		job.WritePaths = append(append([]string{}, job.WritePaths...), home)
+		logs, err := s.keepSessions(home)
+		if err != nil {
+			cleanup()
+			return job, nil, err
+		}
+		job.WritePaths = append(append([]string{}, job.WritePaths...), logs)
 		cleanup = func() {
-			if _, err := os.Stat(filepath.Join(home, "sessions")); os.IsNotExist(err) {
-				_ = os.RemoveAll(home)
+			_ = os.RemoveAll(home)
+			// Remove fails on a folder that holds a session, and that run stays.
+			if os.Remove(filepath.Join(logs, "sessions")) == nil {
+				_ = os.RemoveAll(logs)
 			}
 		}
 	}
@@ -127,18 +118,49 @@ wire_api = "responses"
 		cleanup()
 		return job, nil, err
 	}
-	if s.LogDir != "" {
-		// This string-only struct cannot produce a json.Marshal error.
-		metadata, _ := json.Marshal(struct {
-			Label string `json:"label"`
-		}{Label: filepath.ToSlash(filepath.Clean(s.Label))})
-		if err := os.WriteFile(filepath.Join(home, "roborev.json"), metadata, 0o600); err != nil {
-			cleanup()
-			return job, nil, err
-		}
-	}
 	job.Env = append(append([]string{}, job.Env...), "CODEX_HOME="+home)
 	return job, cleanup, nil
+}
+
+// keepSessions creates the run's folder under LogDir and links home's sessions
+// into it. Only sessions go there: Codex also fills a home with about 35
+// folders of bundled skills and caches, and a session viewer that watches
+// LogDir would spend a file watch on each of them for every job.
+func (s *CodexSandbox) keepSessions(home string) (string, error) {
+	label := filepath.Clean(s.Label)
+	if !filepath.IsAbs(s.LogDir) || !filepath.IsLocal(s.Label) || strings.TrimSpace(s.Label) != s.Label || strings.TrimSpace(label) != label {
+		return "", fmt.Errorf("sandbox log directory must be absolute and label must be trimmed and local")
+	}
+	for component := range strings.SplitSeq(label, string(filepath.Separator)) {
+		if strings.HasPrefix(component, ".codex-run-v1-") {
+			return "", fmt.Errorf("sandbox log label uses reserved prefix .codex-run-v1-")
+		}
+	}
+	parent := filepath.Join(s.LogDir, s.Label)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return "", fmt.Errorf("create sandbox log directory: %w", err)
+	}
+	logs, err := os.MkdirTemp(parent, ".codex-run-v1-")
+	if err != nil {
+		return "", fmt.Errorf("create sandbox log directory: %w", err)
+	}
+	// This string-only struct cannot produce a json.Marshal error.
+	metadata, _ := json.Marshal(struct {
+		Label string `json:"label"`
+	}{Label: filepath.ToSlash(label)})
+	sessions := filepath.Join(logs, "sessions")
+	err = os.WriteFile(filepath.Join(logs, "roborev.json"), metadata, 0o600)
+	if err == nil {
+		err = os.Mkdir(sessions, 0o700)
+	}
+	if err == nil {
+		err = os.Symlink(sessions, filepath.Join(home, "sessions"))
+	}
+	if err != nil {
+		_ = os.RemoveAll(logs)
+		return "", fmt.Errorf("prepare sandbox session log: %w", err)
+	}
+	return logs, nil
 }
 
 // codexLoginRoute returns the API that accepts the host's Codex login and the
