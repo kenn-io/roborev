@@ -31,6 +31,15 @@ func (p *PgPool) ensureMachineInstancesSchema(ctx context.Context) {
 	}
 }
 
+// machineInstancesOptionalError reports whether err means this database user
+// cannot access the optional machine_instances table (missing table or
+// insufficient privilege). Sync continues without duplicate-ID warnings in
+// either case.
+func machineInstancesOptionalError(err error) bool {
+	code, ok := isPgError(err)
+	return ok && (code == "42P01" || code == "42501")
+}
+
 // RegisterMachineInstance registers the machine and claims active_instance_id
 // on daemon connect without tripping duplicate detection (so normal restarts
 // stay quiet), and reports whether a duplicate machine ID was recently seen.
@@ -49,7 +58,7 @@ func (p *PgPool) RegisterMachineInstance(ctx context.Context, machineID uuid.UUI
 			AND duplicate_detected_at >= NOW() - INTERVAL '24 hours'
 	`, machineID, instanceID).Scan(&duplicate)
 	if err != nil {
-		if code, ok := isPgError(err); ok && code == "42P01" {
+		if machineInstancesOptionalError(err) {
 			return false, nil
 		}
 		return false, fmt.Errorf("register machine instance: %w", err)
@@ -82,7 +91,7 @@ func (p *PgPool) TouchMachineInstance(ctx context.Context, machineID uuid.UUID, 
 			AND duplicate_detected_at >= NOW() - INTERVAL '24 hours'
 	`, machineID, instanceID).Scan(&duplicate)
 	if err != nil {
-		if code, ok := isPgError(err); ok && code == "42P01" {
+		if machineInstancesOptionalError(err) {
 			return false, nil
 		}
 		return false, fmt.Errorf("touch machine instance: %w", err)

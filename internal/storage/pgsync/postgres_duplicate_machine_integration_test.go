@@ -3,6 +3,8 @@
 package pgsync
 
 import (
+	"context"
+	"net/url"
 	"path/filepath"
 	"testing"
 	"time"
@@ -13,6 +15,7 @@ import (
 
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestIntegration_DuplicateMachineIDWarning(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
@@ -108,4 +111,110 @@ func TestIntegration_DuplicateMachineIDWarning(t *testing.T) { //nolint:parallel
 	dup, err = pg.TouchMachineInstance(ctx, sharedMachineID, "host-a", uuid.New())
 	require.NoError(t, err)
 	assert.False(t, dup)
+}
+
+func TestIntegration_DuplicateMachineIDWithoutTablePrivileges(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	ctx := t.Context()
+	pg := openTestPgPool(t)
+
+	const roleName = "roborev_no_mi_privs"
+	var dbName string
+	require.NoError(t, pg.Pool().QueryRow(ctx, `SELECT current_database()`).Scan(&dbName))
+
+	cleanupRole := func() {
+		cleanCtx := context.WithoutCancel(ctx)
+		_, _ = pg.Pool().Exec(cleanCtx, `
+			DO $$
+			BEGIN
+				IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '`+roleName+`') THEN
+					EXECUTE 'REASSIGN OWNED BY `+roleName+` TO ' || quote_ident(current_user);
+					EXECUTE 'DROP OWNED BY `+roleName+`';
+					EXECUTE 'DROP ROLE `+roleName+`';
+				END IF;
+			END $$;
+		`)
+	}
+	cleanupRole()
+	t.Cleanup(cleanupRole)
+
+	// Simulate an existing sync user that owns the roborev schema and core tables,
+	// while an administrator created machine_instances without granting rights on it.
+	for _, stmt := range []string{
+		`CREATE ROLE ` + roleName + ` LOGIN PASSWORD 'testpass' NOSUPERUSER`,
+		`GRANT CREATE ON DATABASE "` + dbName + `" TO ` + roleName,
+		`DO $$
+		DECLARE r record;
+		BEGIN
+			EXECUTE 'ALTER SCHEMA roborev OWNER TO ` + roleName + `';
+			FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'roborev' AND tablename <> 'machine_instances' LOOP
+				EXECUTE format('ALTER TABLE roborev.%I OWNER TO ` + roleName + `', r.tablename);
+			END LOOP;
+		END $$;`,
+		`REVOKE ALL ON TABLE roborev.machine_instances FROM PUBLIC, ` + roleName,
+	} {
+		_, err := pg.Pool().Exec(ctx, stmt)
+		require.NoError(t, err, "setup statement failed: %s", stmt)
+	}
+
+	parsed, err := url.Parse(getTestPostgresURL(t))
+	require.NoError(t, err)
+	parsed.User = url.UserPassword(roleName, "testpass")
+	restrictedURL := parsed.String()
+
+	// Verify the restricted role genuinely gets permission denied (42501) on machine_instances.
+	restrictedPool, err := NewPgPool(ctx, restrictedURL, DefaultPgPoolConfig())
+	require.NoError(t, err)
+	t.Cleanup(func() { restrictedPool.Close() })
+	var dummy int
+	err = restrictedPool.Pool().QueryRow(ctx, `SELECT 1 FROM machine_instances LIMIT 1`).Scan(&dummy)
+	code, isPg := isPgError(err)
+	require.True(t, isPg, "expected PostgreSQL error querying machine_instances, got %v", err)
+	require.Equal(t, "42501", code)
+
+	// Open a local SQLite DB with one completed review to verify full sync still works.
+	db, err := storage.Open(filepath.Join(t.TempDir(), "restricted.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+
+	repo, err := db.GetOrCreateRepo(filepath.Join(t.TempDir(), "repo"), "https://example.com/restricted-role-repo.git")
+	require.NoError(t, err)
+	commit, err := db.GetOrCreateCommit(repo.ID, "abc123def456", "Author", "Subject", time.Now().UTC())
+	require.NoError(t, err)
+	job, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID:   repo.ID,
+		CommitID: commit.ID,
+		GitRef:   commit.SHA,
+		Agent:    "test",
+	})
+	require.NoError(t, err)
+	claimed, err := db.ClaimJob("worker-restricted")
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	require.NoError(t, db.CompleteJob(job.ID, "test", string(testutil.ReviewFixtureJSON("No issues found."))))
+	review, err := db.GetReviewByJobID(job.ID)
+	require.NoError(t, err)
+
+	w := NewSyncWorker(db, config.SyncConfig{
+		Enabled:     true,
+		PostgresURL: restrictedURL,
+		MachineName: "restricted-host",
+	})
+	require.NoError(t, w.SetSkipInitialSync(true))
+	require.NoError(t, w.Start())
+	t.Cleanup(func() { w.Stop() })
+
+	connected, err := w.connect(ctx, 10*time.Second)
+	require.NoError(t, err)
+	require.True(t, connected)
+	assert.Empty(t, w.DuplicateMachineWarning())
+
+	stats, err := w.SyncNowWithProgress(ctx, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 1, stats.PushedJobs)
+	assert.Equal(t, 1, stats.PushedReviews)
+	assert.Empty(t, w.DuplicateMachineWarning())
+
+	var count int
+	require.NoError(t, pg.Pool().QueryRow(ctx, `SELECT COUNT(*) FROM reviews WHERE uuid = $1`, review.UUID).Scan(&count))
+	assert.Equal(t, 1, count)
 }
