@@ -2979,7 +2979,7 @@ func (s *Server) humaAddComment(
 		if input.Body.SHA == "dirty" {
 			ids = []int64{id}
 		}
-		if review, err := s.db.ReviewByRef(ctx, input.Body.SHA, ids); err == nil {
+		if review, err := s.db.LookupReviewByRef(ctx, input.Body.SHA, ids, input.Body.SHA != "dirty"); err == nil {
 			input.Body.JobID = review.JobID
 		} else if !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, storage.ErrLegacyReviewMigration) {
 			return nil, huma.Error500InternalServerError("look up review", err)

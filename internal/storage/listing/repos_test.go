@@ -189,6 +189,34 @@ func TestGetRepoStats(t *testing.T) {
 		assert.Equal(t, 0, stats.PassedReviews)
 		assert.Equal(t, 0, stats.FailedReviews)
 	})
+
+	t.Run("open failed compact review counted after source review closes", func(t *testing.T) {
+		db, repo := storagetest.SetupDBAndRepo(t, "stats-compact-test")
+
+		commit := storagetest.CreateCommit(t, db, repo.ID, "stats-compact-sha")
+		source := storagetest.EnqueueJob(t, db, repo.ID, commit.ID, commit.SHA)
+		storagetest.CompleteTestJob(t, db, source.ID, "**Verdict: FAIL**\n1. Bug found.")
+		require.NoError(t, db.MarkReviewClosedByJobID(source.ID, true))
+
+		compact, err := db.EnqueueJob(storage.EnqueueOpts{
+			RepoID:  repo.ID,
+			Agent:   "test",
+			GitRef:  "compact",
+			JobType: storage.JobTypeCompact,
+			Prompt:  "Consolidate findings",
+		})
+		require.NoError(t, err)
+		storagetest.CompleteTestJob(t, db, compact.ID, "**Verdict: FAIL**\n1. Bug still open.")
+
+		stats, err := GetRepoStats(db, repo.ID)
+		require.NoError(t, err)
+		assert.Equal(t, 2, stats.TotalJobs)
+		assert.Equal(t, 2, stats.CompletedJobs)
+		assert.Equal(t, 0, stats.PassedReviews)
+		assert.Equal(t, 2, stats.FailedReviews)
+		assert.Equal(t, 1, stats.ClosedReviews)
+		assert.Equal(t, 1, stats.OpenReviews)
+	})
 }
 
 func TestDeleteRepo(t *testing.T) {
