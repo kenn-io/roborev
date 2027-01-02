@@ -327,3 +327,40 @@ process.stdout.write(JSON.stringify({
 	require.NoError(t, json.Unmarshal(out, &directRes))
 	assert.True(t, directRes.Blocked)
 }
+
+func TestPiContainmentOnMacBlocksSiblingThatDiffersOnlyInSpelling(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("needs a filesystem that keeps both spellings as separate folders")
+	}
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not on PATH")
+	}
+
+	parent := t.TempDir()
+	root := filepath.Join(parent, "caf\u00e9")
+	sibling := filepath.Join(parent, "cafe\u0301")
+	require.NoError(t, os.Mkdir(root, 0o700))
+	require.NoError(t, os.Mkdir(sibling, 0o700))
+	secret := filepath.Join(sibling, "secret.txt")
+	require.NoError(t, os.WriteFile(secret, []byte("secret\n"), 0o600))
+
+	harness := filepath.Join(t.TempDir(), "harness.mjs")
+	require.NoError(t, os.WriteFile(harness, []byte(`import { pathToFileURL } from "node:url";
+Object.defineProperty(process, "platform", { value: "darwin" });
+const [extPath, cwd, targetPath] = process.argv.slice(2);
+const mod = await import(pathToFileURL(extPath).href);
+let handler = null;
+mod.default({ on(name, fn) { if (name === "tool_call") handler = fn; } });
+const res = await handler({ toolName: "read", input: { path: targetPath } }, { cwd });
+process.stdout.write(res?.reason ?? "allowed");
+`), 0o600))
+
+	extPath, cleanup, err := writePiContainmentExtension(root)
+	require.NoError(t, err)
+	defer cleanup()
+
+	out, err := exec.CommandContext(t.Context(), nodeBin, harness, extPath, root, secret).CombinedOutput()
+	require.NoError(t, err, "node harness failed: %s", string(out))
+	assert.Equal(t, "Access denied: path resolves outside the review checkout.", string(out))
+}

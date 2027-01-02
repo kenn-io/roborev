@@ -16,7 +16,7 @@ import (
 // root — including `..`, `~`, absolute paths, `file://` URLs, Unicode spelling
 // variants that Pi's `readCandidates` tries, and symlinks targeting outside
 // the checkout.
-const piContainmentExtensionTemplate = `import { lstatSync, realpathSync } from "node:fs";
+const piContainmentExtensionTemplate = `import { lstatSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,10 +30,7 @@ const NARROW_NO_BREAK_SPACE = "\u202F";
 
 function comparisonKey(p) {
 	const resolved = path.resolve(p);
-	if (IS_WIN) return resolved.toLowerCase();
-	// macOS opens composed and decomposed spellings of a name as the same file,
-	// and realpathSync keeps the spelling it was given.
-	return IS_MAC ? resolved.normalize("NFC") : resolved;
+	return IS_WIN ? resolved.toLowerCase() : resolved;
 }
 
 const ROOT_KEY = comparisonKey(ROOT);
@@ -42,7 +39,23 @@ function isWithinRoot(target) {
 	const targetKey = comparisonKey(target);
 	if (targetKey === ROOT_KEY) return true;
 	const rel = path.relative(ROOT_KEY, targetKey);
-	return rel !== "" && rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel);
+	if (rel !== "" && rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel)) return true;
+	return IS_MAC && hasRootAncestor(target);
+}
+
+// macOS can open several spellings of a name as the same file, and realpathSync
+// keeps the spelling it was given. The rules differ between filesystems, so
+// compare the folders themselves instead of normalizing their names.
+function hasRootAncestor(target) {
+	const root = statSync(ROOT, { bigint: true });
+	let cur = path.resolve(target);
+	for (;;) {
+		const info = statSync(cur, { bigint: true, throwIfNoEntry: false });
+		if (info && info.dev === root.dev && info.ino === root.ino) return true;
+		const parent = path.dirname(cur);
+		if (parent === cur) return false;
+		cur = parent;
+	}
 }
 
 function normalizeWinShellPath(p) {
