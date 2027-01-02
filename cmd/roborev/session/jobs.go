@@ -10,9 +10,44 @@ import (
 	"time"
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/internal/storage"
 	roborevclient "go.kenn.io/roborev/pkg/client"
 	"go.kenn.io/roborev/pkg/client/generated"
 )
+
+const maxJobBatchSize = 100
+
+// FetchJobsByID fetches job metadata for ids via /api/jobs/batch, chunking
+// requests to respect the daemon's batch size limit.
+func FetchJobsByID(ctx context.Context, ids []int64) (map[int64]storage.ReviewJob, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	ep := lifecycle.GetDaemonEndpoint()
+	api := ep.APIClient(30 * time.Second)
+	jobs := make(map[int64]storage.ReviewJob, len(ids))
+	for i := 0; i < len(ids); i += maxJobBatchSize {
+		chunk := ids[i:min(i+maxJobBatchSize, len(ids))]
+		reqBody, err := json.Marshal(map[string]any{"job_ids": chunk})
+		if err != nil {
+			return nil, fmt.Errorf("marshal batch request: %w", err)
+		}
+		resp, err := api.BatchJobsRaw(ctx, nil, roborevclient.WithBody(reqBody))
+		if err != nil {
+			return nil, fmt.Errorf("batch fetch: %w", err)
+		}
+		batchResp, err := DecodeDaemonResponse[struct {
+			Results map[int64]storage.JobWithReview `json:"results"`
+		}](resp, "batch fetch failed")
+		if err != nil {
+			return nil, err
+		}
+		for id, entry := range batchResp.Results {
+			jobs[id] = entry.Job
+		}
+	}
+	return jobs, nil
+}
 
 // QueryHintJobs returns the row count of a one-row page and its stats,
 // preferring the closed-filtered stats; a failed request returns zeros.

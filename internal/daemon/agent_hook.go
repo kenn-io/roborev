@@ -102,11 +102,12 @@ func resolveTrackedRepo(
 	return resolved, nil
 }
 
-// A duplicate hook request may reuse a review owned by another checkout.
-// Branch names only describe the checkout that recorded them. Pass shared
-// reviews through the hook's existing branchless commit and range checks.
+// Branch names only describe the checkout that recorded a review, and a
+// session can rename its branch after committing. Return matching jobs across
+// the repository's shared history so the hook can scope them to the session's
+// commits and current branch lineage.
 func (s daemonAgentHookSource) listReviewJobs(
-	ctx context.Context, repoRoot, branch, status string, opts ...storage.ListJobsOption,
+	ctx context.Context, repoRoot, status string, opts ...storage.ListJobsOption,
 ) ([]storage.ReviewJob, error) {
 	repo, err := s.db.GetRepoByPath(repoRoot)
 	if err != nil {
@@ -118,29 +119,22 @@ func (s daemonAgentHookSource) listReviewJobs(
 	}
 	opts = append(opts, storage.WithRepoIDs(ids), storage.WithHistoryCheckout(repo.ID),
 		storage.WithExcludePanelRole(storage.PanelRoleMember))
-	if len(ids) == 1 && branch != "" {
-		opts = append(opts, storage.WithBranchOrEmpty(branch))
-	}
 	jobs, err := listing.ListJobs(s.db, status, "", 0, 0, opts...)
-	if err != nil || len(ids) == 1 || branch == "" {
+	if err != nil || len(ids) == 1 {
 		return jobs, err
 	}
-	kept := jobs[:0]
-	for _, job := range jobs {
-		if job.RepoID != repo.ID {
-			job.Branch = ""
-		} else if job.Branch != "" && job.Branch != branch {
-			continue
+	for i := range jobs {
+		if jobs[i].RepoID != repo.ID {
+			jobs[i].Branch = ""
 		}
-		kept = append(kept, job)
 	}
-	return kept, nil
+	return jobs, nil
 }
 
 func (s daemonAgentHookSource) ListOpenFailedReviewJobs(
 	ctx context.Context, repoRoot, branch string,
 ) ([]storage.ReviewJob, bool) {
-	jobs, err := s.listReviewJobs(ctx, repoRoot, branch, string(storage.JobStatusDone),
+	jobs, err := s.listReviewJobs(ctx, repoRoot, string(storage.JobStatusDone),
 		storage.WithoutPrompt(), storage.WithOpenFailedReviews(), storage.WithFindingCounts())
 	if err != nil {
 		// The agent-hook contract reports this as ok=false and every
@@ -157,7 +151,7 @@ func (s daemonAgentHookSource) ListOpenFailedReviewJobs(
 func (s daemonAgentHookSource) ListJobsForCommits(
 	ctx context.Context, repoRoot, branch string, shas []string, observed []int64,
 ) ([]storage.ReviewJob, bool) {
-	jobs, err := s.listReviewJobs(ctx, repoRoot, branch, "",
+	jobs, err := s.listReviewJobs(ctx, repoRoot, "",
 		storage.WithGitRefsOrRanges(shas...), storage.WithActiveOrJobIDs(observed), storage.WithoutAnyPrompt(), storage.WithFindingCounts())
 	if err != nil {
 		if s.errorLog != nil {

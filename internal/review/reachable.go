@@ -2,6 +2,7 @@ package review
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	gitrepo "go.kenn.io/kit/git/repo"
@@ -10,28 +11,36 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-// FilterReachableJobs returns only those jobs relevant to the current worktree
-// by matching the job's stored Branch field against the current (or overridden)
-// branch. In the default current-branch path, branchless jobs are also included
-// when they are dirty or their reviewed ref belongs to the current branch
-// lineage, matching the agent hook's commit-scoped actionable-review check.
-// Branchless compact results are a broader exception the hook does not share:
-// they belong to the whole repository, so they are included on any branch and
-// on a detached HEAD.
-// branchOverride is the explicit --branch value for non-mutating flows (e.g.
-// --list). Mutating flows (fix, --batch) pass "" so that the current branch is
-// auto-detected. Callers that want all branches (--all-branches) skip this
-// function entirely.
+// FilterReachableJobs returns only those jobs relevant to the current worktree.
+// When branchOverride is set, it matches only jobs recorded on that branch.
+// In the default current-branch path, it keeps jobs whose stored Branch matches
+// the current branch, branchless dirty/compact/empty jobs, and any committed
+// review (or analysis with a recorded commit SHA) whose commit belongs to the
+// current branch lineage — so reviews remain discoverable after a branch rename,
+// fast-forward merge, or child branch.
 func FilterReachableJobs(
 	ctx context.Context,
 	worktreeRoot, branchOverride string,
 	jobs []storage.ReviewJob,
 ) []storage.ReviewJob {
+	return FilterReachableJobsWithCompactRefs(ctx, worktreeRoot, branchOverride, jobs, nil)
+}
+
+// FilterReachableJobsWithCompactRefs behaves like FilterReachableJobs and also
+// checks compactRefs (the reviewed refs of a compact review's original source
+// jobs) so branch-scoped compact reviews stay discoverable after a branch
+// rename, fast-forward merge, child branch, or detached HEAD.
+func FilterReachableJobsWithCompactRefs(
+	ctx context.Context,
+	worktreeRoot, branchOverride string,
+	jobs []storage.ReviewJob,
+	compactRefs map[int64][]string,
+) []storage.ReviewJob {
 	matchBranch := branchOverride
 	if matchBranch == "" {
 		matchBranch = gitrepo.CurrentBranch(ctx, worktreeRoot)
 	}
-	allowBranchlessLineage := branchOverride == "" && matchBranch != ""
+	allowCurrentLineage := branchOverride == "" && matchBranch != ""
 	var lineageMatcher *git.BranchLineageMatcher
 	lineageMatcherLoaded := false
 	lineageMatches := func(ref string) bool {
@@ -40,7 +49,13 @@ func FilterReachableJobs(
 			lineageMatcher, _ = git.NewBranchLineageMatcherCtx(ctx, worktreeRoot, matchBranch, "HEAD")
 			refs := make([]string, 0, len(jobs))
 			for _, j := range jobs {
-				refs = append(refs, j.GitRef)
+				if j.GitRef != "" {
+					refs = append(refs, j.GitRef)
+				}
+				if j.AnalysisCommitSHA != "" {
+					refs = append(refs, j.AnalysisCommitSHA)
+				}
+				refs = append(refs, compactRefs[j.ID]...)
 			}
 			if lineageMatcher != nil && lineageMatcher.ResolveRefs(ctx, refs) != nil {
 				lineageMatcher = nil
@@ -58,11 +73,18 @@ func FilterReachableJobs(
 			filtered = append(filtered, j)
 			continue
 		}
-		if allowBranchlessLineage && branchlessJobMatchesCurrentLineage(j, lineageMatches) {
-			filtered = append(filtered, j)
-			continue
+		if allowCurrentLineage {
+			if strings.TrimSpace(j.Branch) == "" {
+				if branchlessJobMatchesCurrentLineage(j, lineageMatches) {
+					filtered = append(filtered, j)
+					continue
+				}
+			} else if jobMatchesCurrentLineage(j, compactRefs[j.ID], lineageMatches) {
+				filtered = append(filtered, j)
+				continue
+			}
 		}
-		if len(detachedRefs) > 0 && jobMatchesDetachedRef(ctx, worktreeRoot, detachedRefs, j) {
+		if len(detachedRefs) > 0 && jobMatchesDetachedRef(ctx, worktreeRoot, detachedRefs, j, compactRefs[j.ID]) {
 			filtered = append(filtered, j)
 		}
 	}
@@ -70,13 +92,21 @@ func FilterReachableJobs(
 }
 
 // branchMatch returns true when a job's branch matches the target.
-// Both must be known and equal. Branchless lineage matching is handled
-// separately for the default current-branch path.
+// Both must be known and equal. Commit-lineage matching is handled separately
+// for the default current-branch path.
 func branchMatch(matchBranch, jobBranch string) bool {
 	if matchBranch == "" || jobBranch == "" {
 		return false
 	}
 	return jobBranch == matchBranch
+}
+
+func rangeEndRef(ref string) string {
+	ref = strings.TrimSpace(ref)
+	if _, end, ok := git.ParseRange(ref); ok {
+		ref = strings.TrimSpace(strings.TrimPrefix(end, "."))
+	}
+	return ref
 }
 
 func branchlessJobMatchesCurrentLineage(job storage.ReviewJob, lineageMatches func(string) bool) bool {
@@ -86,17 +116,41 @@ func branchlessJobMatchesCurrentLineage(job storage.ReviewJob, lineageMatches fu
 	if job.JobType == storage.JobTypeCompact {
 		return true
 	}
+	if job.JobType == storage.JobTypeTask {
+		sha := strings.TrimSpace(job.AnalysisCommitSHA)
+		return sha != "" && lineageMatches != nil && lineageMatches(sha)
+	}
 	ref := strings.TrimSpace(job.GitRef)
 	if ref == "" || ref == "dirty" {
 		return true
 	}
-	if _, end, ok := git.ParseRange(ref); ok {
-		ref = strings.TrimSpace(end)
-	}
+	ref = rangeEndRef(ref)
 	if ref == "" {
 		return false
 	}
 	return lineageMatches != nil && lineageMatches(ref)
+}
+
+func jobMatchesCurrentLineage(job storage.ReviewJob, sourceRefs []string, lineageMatches func(string) bool) bool {
+	if lineageMatches == nil {
+		return false
+	}
+	if job.JobType == storage.JobTypeCompact {
+		return slices.ContainsFunc(sourceRefs, func(ref string) bool {
+			end := rangeEndRef(ref)
+			return end != "" && lineageMatches(end)
+		})
+	}
+	if job.JobType == storage.JobTypeTask {
+		sha := strings.TrimSpace(job.AnalysisCommitSHA)
+		return sha != "" && lineageMatches(sha)
+	}
+	ref := strings.TrimSpace(job.GitRef)
+	if ref == "" || ref == "dirty" {
+		return false
+	}
+	ref = rangeEndRef(ref)
+	return ref != "" && lineageMatches(ref)
 }
 
 func detachedHeadReviewRefs(ctx context.Context, worktreeRoot string) map[string]struct{} {
@@ -127,21 +181,31 @@ func detachedHeadReviewRefs(ctx context.Context, worktreeRoot string) map[string
 	return refs
 }
 
-func jobMatchesDetachedRef(ctx context.Context, worktreeRoot string, refs map[string]struct{}, job storage.ReviewJob) bool {
-	if job.JobType == storage.JobTypeCompact && job.Branch == "" {
-		return true
+func jobMatchesDetachedRef(ctx context.Context, worktreeRoot string, refs map[string]struct{}, job storage.ReviewJob, sourceRefs []string) bool {
+	matchesRef := func(ref string) bool {
+		ref = strings.TrimSpace(ref)
+		if ref == "" || ref == "dirty" {
+			return false
+		}
+		ref = rangeEndRef(ref)
+		if ref == "" {
+			return false
+		}
+		sha, err := gitrepo.Resolve(ctx, worktreeRoot, ref)
+		if err != nil {
+			return false
+		}
+		_, ok := refs[sha]
+		return ok
 	}
-	if job.GitRef == "" || job.GitRef == "dirty" {
-		return false
+	if job.JobType == storage.JobTypeCompact {
+		if strings.TrimSpace(job.Branch) == "" {
+			return true
+		}
+		return slices.ContainsFunc(sourceRefs, matchesRef)
 	}
-	ref := job.GitRef
-	if _, end, ok := git.ParseRange(ref); ok {
-		ref = end
+	if job.JobType == storage.JobTypeTask {
+		return matchesRef(job.AnalysisCommitSHA)
 	}
-	sha, err := gitrepo.Resolve(ctx, worktreeRoot, ref)
-	if err != nil {
-		return false
-	}
-	_, ok := refs[sha]
-	return ok
+	return matchesRef(job.GitRef)
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"uuid"
 
@@ -369,4 +370,131 @@ func reconcileCompact(ctx context.Context, repoPath string, m CompactManifest, r
 		return ReviewResult{}, err
 	}
 	return ReviewResult{Output: doc.Markdown("low"), Structured: &doc, StructuredOutput: raw, Verdict: storage.VerdictFromPassed(doc.Passed("low"))}, nil
+}
+
+// CompactOriginalJobIDs returns the source job IDs recorded in a compact
+// review's output prefix ("Original jobs: 1, 2").
+func CompactOriginalJobIDs(outputPrefix string) []int64 {
+	for line := range strings.SplitSeq(outputPrefix, "\n") {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "Original jobs:")
+		if !ok {
+			continue
+		}
+		var ids []int64
+		seen := make(map[int64]struct{})
+		for part := range strings.SplitSeq(rest, ",") {
+			id, err := strconv.ParseInt(strings.TrimSpace(part), 10, 64)
+			if err != nil || id <= 0 {
+				continue
+			}
+			if _, dup := seen[id]; dup {
+				continue
+			}
+			seen[id] = struct{}{}
+			ids = append(ids, id)
+		}
+		return ids
+	}
+	return nil
+}
+
+// ResolveCompactSourceRefs collects the concrete reviewed git refs from the
+// source jobs of compact reviews whose stored branch differs from
+// currentBranch. It follows nested compact jobs so re-compacted reviews remain
+// discoverable after branch renames, fast-forward merges, or detached HEAD.
+func ResolveCompactSourceRefs(
+	ctx context.Context,
+	jobs []storage.ReviewJob,
+	currentBranch string,
+	fetch func(ctx context.Context, ids []int64) (map[int64]storage.ReviewJob, error),
+) (map[int64][]string, error) {
+	if fetch == nil {
+		return nil, nil
+	}
+	roots := make(map[int64][]int64)
+	var pending []int64
+	seen := make(map[int64]struct{})
+	enqueue := func(ids []int64) {
+		for _, id := range ids {
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			pending = append(pending, id)
+		}
+	}
+	for _, job := range jobs {
+		branch := strings.TrimSpace(job.Branch)
+		if job.JobType != storage.JobTypeCompact || branch == "" || branch == currentBranch {
+			continue
+		}
+		ids := CompactOriginalJobIDs(job.OutputPrefix)
+		if len(ids) == 0 {
+			continue
+		}
+		roots[job.ID] = ids
+		enqueue(ids)
+	}
+	if len(pending) == 0 {
+		return nil, nil
+	}
+
+	fetched := make(map[int64]storage.ReviewJob)
+	for len(pending) > 0 {
+		batch := pending
+		pending = nil
+		results, err := fetch(ctx, batch)
+		if err != nil {
+			return nil, err
+		}
+		for id, src := range results {
+			fetched[id] = src
+			if src.JobType == storage.JobTypeCompact {
+				enqueue(CompactOriginalJobIDs(src.OutputPrefix))
+			}
+		}
+	}
+
+	refsByCompact := make(map[int64][]string, len(roots))
+	for compactID, rootIDs := range roots {
+		var refs []string
+		refSeen := make(map[string]struct{})
+		visited := make(map[int64]struct{})
+		var collect func([]int64)
+		collect = func(ids []int64) {
+			for _, id := range ids {
+				if _, ok := visited[id]; ok {
+					continue
+				}
+				visited[id] = struct{}{}
+				src, ok := fetched[id]
+				if !ok {
+					continue
+				}
+				if src.JobType == storage.JobTypeCompact {
+					collect(CompactOriginalJobIDs(src.OutputPrefix))
+					continue
+				}
+				var ref string
+				if src.JobType == storage.JobTypeTask {
+					ref = strings.TrimSpace(src.AnalysisCommitSHA)
+				} else if r := strings.TrimSpace(src.GitRef); r != "" && r != "dirty" {
+					ref = r
+				}
+				if ref == "" {
+					continue
+				}
+				if _, dup := refSeen[ref]; dup {
+					continue
+				}
+				refSeen[ref] = struct{}{}
+				refs = append(refs, ref)
+			}
+		}
+		collect(rootIDs)
+		if len(refs) > 0 {
+			refsByCompact[compactID] = refs
+		}
+	}
+	return refsByCompact, nil
 }

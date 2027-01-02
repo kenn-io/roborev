@@ -352,11 +352,17 @@ func runCompact(cmd *cobra.Command, opts compactOptions) error {
 	}
 	if !opts.allBranches {
 		filterBranch := ""
+		var compactRefs map[int64][]string
 		if explicitBranch {
 			filterBranch = branchFilter
+		} else {
+			compactRefs, err = review.ResolveCompactSourceRefs(ctx, allJobs, branchFilter, session.FetchJobsByID)
+			if err != nil {
+				return err
+			}
 		}
-		allJobs = review.FilterReachableJobs(ctx,
-			roots.WorktreeRoot, filterBranch, allJobs,
+		allJobs = review.FilterReachableJobsWithCompactRefs(ctx,
+			roots.WorktreeRoot, filterBranch, allJobs, compactRefs,
 		)
 	}
 	jobs := filterReviewJobs(allJobs)
