@@ -1,6 +1,7 @@
 package review
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -295,4 +296,27 @@ func TestCheckAgentsSandboxFailsWithoutRunningCodexUnconfined(t *testing.T) {
 			assert.NoFileExists(t, ran)
 		})
 	}
+}
+
+// The sandbox check covers the host's CI reviews, so it must give the same
+// answer whichever repository it runs in.
+func TestCheckAgentsSandboxIgnoresRepositoryModel(t *testing.T) {
+	env := clitest.SetupConfigEnv(t, "default_model = 'host-model'\n", "model = 'repo-model'\n")
+	t.Chdir(env.RepoDir)
+	t.Cleanup(testutil.MockExecutable(t, "codex", 1))
+	original := checkCIReviewSandbox
+	t.Cleanup(func() { checkCIReviewSandbox = original })
+	var model string
+	checkCIReviewSandbox = func(_ context.Context, a agent.Agent, _ string) (string, error) {
+		codex, ok := a.(*agent.CodexAgent)
+		require.True(t, ok)
+		model = codex.Model
+		return "read", nil
+	}
+
+	cmd := CheckAgentsCmd()
+	cmd.SetArgs([]string{"--sandbox"})
+	require.NoError(t, cmd.Execute())
+
+	assert.Equal(t, "host-model", model)
 }

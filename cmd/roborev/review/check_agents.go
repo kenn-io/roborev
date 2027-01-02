@@ -25,6 +25,9 @@ var smokeSchema = jsontext.Value(
 	`{"type":"object","additionalProperties":false,"required":["ok"],` +
 		`"properties":{"ok":{"type":"boolean"}}}`)
 
+// checkCIReviewSandbox is replaced in tests, which cannot start the real sandbox.
+var checkCIReviewSandbox = workerpool.CheckCIReviewSandbox
+
 const smokePadding = "// padding line\n"
 
 func CheckAgentsCmd() *cobra.Command {
@@ -118,10 +121,11 @@ Examples:
 				ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 				var result string
 				if sandboxed {
-					if model := config.ResolveModelFromConfig("", repoCfg, cfg); model != "" {
+					// The check is about the host, so the repository it runs in must not choose the model.
+					if model := config.ResolveModelFromConfig("", nil, cfg); model != "" {
 						a = a.WithModel(model)
 					}
-					result, err = workerpool.CheckCIReviewSandbox(ctx, a, cfg.CI.CheckLogDir)
+					result, err = checkCIReviewSandbox(ctx, a, cfg.CI.CheckLogDir)
 				} else if sa, ok := agent.AsStructuredReviewAgent(a); ok {
 					var doc jsontext.Value
 					doc, err = sa.ReviewWithSchema(
