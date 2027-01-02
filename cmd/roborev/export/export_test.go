@@ -795,7 +795,10 @@ func TestExportCmdsExitCodeForStaleCursor(t *testing.T) {
 			}
 			require.NoError(t, json.Unmarshal([]byte(output), &page))
 			require.NotNil(t, page.NextCursor)
-			require.NoError(t, db.ReenqueueJob(job.ID, storage.ReenqueueOpts{}))
+			_, err = db.ExecContext(t.Context(), `DELETE FROM reviews WHERE job_id = ?`, job.ID)
+			require.NoError(t, err)
+			_, err = db.ExecContext(t.Context(), `DELETE FROM review_jobs WHERE id = ?`, job.ID)
+			require.NoError(t, err)
 			for _, tc := range []struct {
 				cursor string
 				code   int

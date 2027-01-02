@@ -2016,11 +2016,14 @@ PostgreSQL sync upgrades its schema to version 24 to record which job attempt
 produced each review. Upgrade all machines that share the mirror together; older
 clients refuse this newer schema.
 
-- Job prompts sync as plain text. A rerun's new prompt replaces the job's prompt
-    in PostgreSQL.
-- Rerunning a pulled job transfers the current attempt to this machine. It
-    uploads the new prompt, review, and comments; older attempts cannot replace
-    them. Other machines receive the newest review for that job.
+- Job prompts sync as plain text. Reruns create a new job entry with its own
+    UUID, leaving the original job and review untouched; when the new run
+    succeeds, the old review's closure and superseding note sync to PostgreSQL.
+- Older daemons on the same PostgreSQL server may still reuse a job row in place
+    on rerun. Those reruns transfer the current attempt to the rerunning
+    machine, upload the new prompt, review, and comments, and keep older
+    attempts from replacing them. Other machines receive the newest review for
+    that job.
 - The upgrade queues every nonempty prompt eligible for sync from this machine
     for another upload. Older clients could mark a rerun as synced while
     PostgreSQL still held its first prompt. Retention keeps these prompts until
@@ -2874,8 +2877,9 @@ includes other machines' jobs once their costs arrive through sync; it is not a
 per-machine budget. Failed, canceled and skipped jobs contribute when their cost
 was captured or backfilled. Jobs with neither an agent invocation nor recorded
 usage are excluded. Unpriced jobs are unknown rather than free, so measured
-spend may understate usage. Rerunning, retrying, or failing over a job replaces
-its previous attempt telemetry and can reduce measured spend. This is an
+spend may understate usage. Retrying or failing over a job replaces its previous
+attempt telemetry and can reduce measured spend, while a manual rerun creates a
+new job and keeps the original job's recorded spend intact. This is an
 approximate routing budget, not an accounting ledger. Agent prices remain static
 estimates; they are not learned from historical costs.
 
@@ -2896,8 +2900,8 @@ machines.
 
 The daemon applies config reloads to subsequent job decisions. Spend is cached
 for up to 10 seconds, refreshes at UTC midnight, and is invalidated when this
-worker pool records a completed job or new cost data, or the daemon accepts a
-manual rerun. Concurrent jobs may start before another job's cost is available.
+worker pool records a completed job or new cost data. Concurrent jobs may start
+before another job's cost is available.
 
 You can edit individual prices through the CLI:
 

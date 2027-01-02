@@ -368,6 +368,14 @@ func TestRerunWithoutLocalCheckoutPreservesReview(t *testing.T) {
 	}
 }
 
+func decodeRerunJobID(t *testing.T, w *httptest.ResponseRecorder) int64 {
+	t.Helper()
+	var resp daemonapi.RerunJobOutput
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp.Body))
+	require.NotZero(t, resp.Body.JobID)
+	return resp.Body.JobID
+}
+
 func TestHandleRerunJob(t *testing.T) {
 	t.Parallel()
 	server, db, tmpDir := newTestServer(t)
@@ -386,9 +394,14 @@ func TestHandleRerunJob(t *testing.T) {
 
 		assert.Equal(t, http.StatusOK, w.Code, "Expected status 200, got %d: %s", w.Code, w.Body.String())
 
-		updated, err := db.GetJobByID(job.ID)
+		rerunID := decodeRerunJobID(t, w)
+		require.NotEqual(t, job.ID, rerunID)
+		rerun, err := db.GetJobByID(rerunID)
 		require.NoError(t, err, "GetJobByID failed")
-		assert.Equal(t, storage.JobStatusQueued, updated.Status)
+		assert.Equal(t, storage.JobStatusQueued, rerun.Status)
+		orig, err := db.GetJobByID(job.ID)
+		require.NoError(t, err)
+		assert.Equal(t, storage.JobStatusFailed, orig.Status)
 	})
 
 	t.Run("rerun request is idempotent", func(t *testing.T) {
@@ -411,8 +424,29 @@ func TestHandleRerunJob(t *testing.T) {
 		}
 
 		assert.Equal(t, responses[0].Body, responses[1].Body)
-		assert.Equal(t, job.ID, responses[0].Body.JobID)
+		assert.NotEqual(t, job.ID, responses[0].Body.JobID)
+		assert.NotZero(t, responses[0].Body.JobID)
 		assert.Equal(t, *body.RequestID, responses[0].Body.RequestID)
+	})
+
+	t.Run("double-click rerun coalesces onto active rerun", func(t *testing.T) {
+		commit, err := db.GetOrCreateCommit(repo.ID, "rerun-coalesce", "Author", "Subject", time.Now())
+		require.NoError(t, err)
+		job, err := db.EnqueueJob(storage.EnqueueOpts{
+			RepoID: repo.ID, CommitID: commit.ID, GitRef: "rerun-coalesce", Agent: "test",
+		})
+		require.NoError(t, err)
+		require.NoError(t, db.CancelJob(job.ID))
+
+		w1 := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID}))
+		testutil.AssertStatusCode(t, w1, http.StatusOK)
+		firstID := decodeRerunJobID(t, w1)
+		require.NotEqual(t, job.ID, firstID)
+
+		w2 := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID}))
+		testutil.AssertStatusCode(t, w2, http.StatusOK)
+		secondID := decodeRerunJobID(t, w2)
+		assert.Equal(t, firstID, secondID, "a second rerun while the first is still queued must return the active rerun")
 	})
 
 	t.Run("rerun canceled job", func(t *testing.T) {
@@ -424,9 +458,14 @@ func TestHandleRerunJob(t *testing.T) {
 
 		assert.Equal(t, http.StatusOK, w.Code, "Expected status 200, got %d: %s", w.Code, w.Body.String())
 
-		updated, err := db.GetJobByID(job.ID)
+		rerunID := decodeRerunJobID(t, w)
+		require.NotEqual(t, job.ID, rerunID)
+		rerun, err := db.GetJobByID(rerunID)
 		require.NoError(t, err, "GetJobByID failed")
-		assert.Equal(t, storage.JobStatusQueued, updated.Status)
+		assert.Equal(t, storage.JobStatusQueued, rerun.Status)
+		orig, err := db.GetJobByID(job.ID)
+		require.NoError(t, err)
+		assert.Equal(t, storage.JobStatusCanceled, orig.Status)
 	})
 
 	t.Run("rerun canceled job waits for worker teardown", func(t *testing.T) {
@@ -475,9 +514,17 @@ func TestHandleRerunJob(t *testing.T) {
 
 		assert.Equal(t, http.StatusOK, w.Code, "Expected status 200, got %d: %s", w.Code, w.Body.String())
 
-		updated, err := db.GetJobByID(job.ID)
+		rerunID := decodeRerunJobID(t, w)
+		require.NotEqual(t, job.ID, rerunID)
+		rerun, err := db.GetJobByID(rerunID)
 		require.NoError(t, err, "GetJobByID failed")
-		assert.Equal(t, storage.JobStatusQueued, updated.Status)
+		assert.Equal(t, storage.JobStatusQueued, rerun.Status)
+		orig, err := db.GetJobByID(job.ID)
+		require.NoError(t, err)
+		assert.Equal(t, storage.JobStatusDone, orig.Status)
+		origRev, err := db.GetReviewByJobID(job.ID)
+		require.NoError(t, err)
+		assert.False(t, origRev.Closed, "original review stays open until the rerun succeeds")
 	})
 
 	t.Run("rerun reevaluates implicit effective model", func(t *testing.T) {
@@ -508,7 +555,9 @@ func TestHandleRerunJob(t *testing.T) {
 		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID}))
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
-		updated, err := isolatedDB.GetJobByID(job.ID)
+		rerunID := decodeRerunJobID(t, w)
+		require.NotEqual(t, job.ID, rerunID)
+		updated, err := isolatedDB.GetJobByID(rerunID)
 		require.NoError(t, err)
 		assert.Equal(t, storage.JobStatusQueued, updated.Status)
 		assert.Empty(t, updated.Model, "rerun should recompute implicit model instead of preserving stale effective value")
@@ -539,7 +588,9 @@ func TestHandleRerunJob(t *testing.T) {
 		}))
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
-		updated, err := db.GetJobByID(job.ID)
+		rerunID := decodeRerunJobID(t, w)
+		require.NotEqual(t, job.ID, rerunID)
+		updated, err := db.GetJobByID(rerunID)
 		require.NoError(t, err)
 		assert.Equal(t, storage.JobStatusQueued, updated.Status)
 		assert.Equal(t, selectedAgent, updated.Agent)
@@ -550,7 +601,9 @@ func TestHandleRerunJob(t *testing.T) {
 		assert.Equal(t, "backup-agent", updated.BackupAgent)
 		assert.Equal(t, "backup-model", updated.BackupModel)
 		require.Len(t, events, 1)
-		assert.Equal(t, selectedAgent, (<-events).Agent)
+		event := <-events
+		assert.Equal(t, selectedAgent, event.Agent)
+		assert.Equal(t, rerunID, event.JobID)
 	})
 
 	t.Run("rerun rejects invalid agent changes without mutating the job", func(t *testing.T) {
@@ -617,7 +670,9 @@ func TestHandleRerunJob(t *testing.T) {
 		}))
 		testutil.AssertStatusCode(t, w, http.StatusOK)
 
-		updated, err := isolatedDB.GetJobByID(job.ID)
+		rerunID := decodeRerunJobID(t, w)
+		require.NotEqual(t, job.ID, rerunID)
+		updated, err := isolatedDB.GetJobByID(rerunID)
 		require.NoError(t, err)
 		assert.Equal(t, "acp.rerun-acp", updated.Agent)
 		assert.Equal(t, "acp-model", updated.Model)
@@ -706,10 +761,12 @@ func TestRerunJobBroadcastsOnlyAcceptedRequest(t *testing.T) {
 	firstResponse := httptest.NewRecorder()
 	server.httpServer.Handler.ServeHTTP(firstResponse, first)
 	require.Equal(t, http.StatusOK, firstResponse.Code, firstResponse.Body.String())
+	rerunID := decodeRerunJobID(t, firstResponse)
+	require.NotEqual(t, job.ID, rerunID)
 	require.Len(t, events, 1)
 	event := <-events
 	assert.Equal(t, "job.enqueued", event.Type)
-	assert.Equal(t, job.ID, event.JobID)
+	assert.Equal(t, rerunID, event.JobID)
 	assert.Equal(t, repo.RootPath, event.Repo)
 	assert.Equal(t, repo.Name, event.RepoName)
 	assert.Equal(t, job.GitRef, event.SHA)
@@ -737,12 +794,12 @@ func TestResolveRerunClassifierModelUsesClassifierConfig(t *testing.T) {
 		Agent: selectedAgent, JobType: storage.JobTypeClassify,
 		ReviewType: "design", Reasoning: "fast", RepoPath: repoPath,
 	}
-	opts, err := resolveRerunOpts(t.Context(), job, config.DefaultConfig(), nil, selectedAgent)
+	opts, err := resolveRerunOpts(t.Context(), job, config.DefaultConfig(), nil, selectedAgent, "", nil)
 	require.NoError(t, err)
 	assert.Equal(t, "classify-model", opts.Model)
 
 	job.RequestedModel = "requested-model"
-	opts, err = resolveRerunOpts(t.Context(), job, config.DefaultConfig(), nil, selectedAgent)
+	opts, err = resolveRerunOpts(t.Context(), job, config.DefaultConfig(), nil, selectedAgent, "", nil)
 	require.NoError(t, err)
 	assert.Equal(t, "classify-model", opts.Model)
 }
@@ -772,7 +829,7 @@ func TestResolveRerunModelProviderUsesWorktreeConfig(t *testing.T) {
 	// Pair review_model with the job's agent so the configured model applies.
 	cfg := config.DefaultConfig()
 	cfg.ReviewAgent = "test"
-	opts, err := resolveRerunOpts(t.Context(), job, cfg, nil, "")
+	opts, err := resolveRerunOpts(t.Context(), job, cfg, nil, "", "", nil)
 	require.NoError(t, err)
 	assert.Equal(t, "worktree-model", opts.Model)
 	assert.Empty(t, opts.Provider)
@@ -840,7 +897,7 @@ func TestResolveRerunModelProviderRejectsInvalidSettings(t *testing.T) {
 				job.RequestedModel, job.RequestedProvider = "requested-model", "anthropic"
 			}
 
-			opts, err := resolveRerunOpts(t.Context(), job, config.DefaultConfig(), nil, "")
+			opts, err := resolveRerunOpts(t.Context(), job, config.DefaultConfig(), nil, "", "", nil)
 			require.ErrorContains(t, err, tc.wantErr)
 			assert.Empty(t, opts.Model)
 			assert.Empty(t, opts.Provider)
@@ -869,7 +926,7 @@ func TestResolveRerunModelProviderAllowsUnavailablePrimaryWithBackup(t *testing.
 			cfg := config.DefaultConfig()
 			cfg.ReviewBackupAgent = tc.configBackup
 
-			opts, err := resolveRerunOpts(t.Context(), job, cfg, nil, "")
+			opts, err := resolveRerunOpts(t.Context(), job, cfg, nil, "", "", nil)
 			require.NoError(t, err)
 			assert.Empty(t, opts.Model)
 			assert.Empty(t, opts.Provider)
@@ -896,7 +953,9 @@ func TestGoalReviewRerunFallsBackToMainRepoWhenWorktreeIsMissing(t *testing.T) {
 	response := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID}))
 	testutil.AssertStatusCode(t, response, http.StatusOK)
 
-	rerun, err := db.GetJobByID(job.ID)
+	rerunID := decodeRerunJobID(t, response)
+	require.NotEqual(t, job.ID, rerunID)
+	rerun, err := db.GetJobByID(rerunID)
 	require.NoError(t, err)
 	assert.Equal(t, storage.JobStatusQueued, rerun.Status)
 }
@@ -1261,16 +1320,16 @@ func TestResolveAnalysisRerunAgentSettings(t *testing.T) {
 	job := &storage.ReviewJob{Agent: original, Model: "old-model", Provider: "old-provider", RequestedModel: "old-model", AnalysisType: "refactor", RepoPath: repoPath}
 	cfg := config.DefaultConfig()
 	cfg.AnalyzeAgent, cfg.AnalyzeModel, cfg.AnalyzeReasoning = "no-such-agent", "new-model", "low"
-	opts, err := resolveRerunOpts(t.Context(), job, cfg, nil, "")
+	opts, err := resolveRerunOpts(t.Context(), job, cfg, nil, "", "", nil)
 	require.NoError(t, err)
 	assert.Equal(t, original, opts.Agent)
 	assert.Equal(t, "old-model", opts.Model)
 	assert.Equal(t, "old-provider", opts.Provider)
-	opts, err = resolveRerunOpts(t.Context(), job, cfg, nil, original)
+	opts, err = resolveRerunOpts(t.Context(), job, cfg, nil, original, "", nil)
 	require.NoError(t, err)
 	assert.Equal(t, "old-model", opts.Model)
 	assert.Equal(t, "old-provider", opts.Provider)
-	opts, err = resolveRerunOpts(t.Context(), job, config.DefaultConfig(), nil, selected)
+	opts, err = resolveRerunOpts(t.Context(), job, config.DefaultConfig(), nil, selected, "", nil)
 	require.NoError(t, err)
 	assert.Equal(t, selected, opts.Agent)
 	assert.Empty(t, opts.Model)
@@ -1279,18 +1338,18 @@ func TestResolveAnalysisRerunAgentSettings(t *testing.T) {
 	cfg.AnalyzeAgent, cfg.AnalyzeModel = original, "preferred-model"
 	cfg.ReviewBackupAgent, cfg.ReviewBackupModel = selected, "backup-model"
 	job.Agent, job.Model, job.BudgetOriginalAgent = selected, "backup-model", original
-	opts, err = resolveRerunOpts(t.Context(), job, cfg, nil, "")
+	opts, err = resolveRerunOpts(t.Context(), job, cfg, nil, "", "", nil)
 	require.NoError(t, err)
 	assert.Equal(t, original, opts.Agent)
 	assert.Equal(t, "preferred-model", opts.Model)
-	opts, err = resolveRerunOpts(t.Context(), job, cfg, nil, original)
+	opts, err = resolveRerunOpts(t.Context(), job, cfg, nil, original, "", nil)
 	require.NoError(t, err)
 	assert.Equal(t, original, opts.Agent)
 	assert.Equal(t, "preferred-model", opts.Model)
 	cfg.AnalyzeAgent, cfg.AnalyzeModel = selected, "selected-analysis-model"
 	job.BudgetOriginalAgent = ""
 	job.Agent, job.Model, job.Provider = original, "old-model", "old-provider"
-	opts, err = resolveRerunOpts(t.Context(), job, cfg, nil, selected)
+	opts, err = resolveRerunOpts(t.Context(), job, cfg, nil, selected, "", nil)
 	require.NoError(t, err)
 	assert.Equal(t, selected, opts.Agent)
 	assert.Equal(t, "selected-analysis-model", opts.Model)
@@ -1300,7 +1359,7 @@ func TestResolveAnalysisRerunAgentSettings(t *testing.T) {
 	cfg = config.DefaultConfig()
 	cfg.AnalyzeAgent, cfg.ReviewAgent = selected, selected
 	cfg.Projects = map[string]config.ProjectConfig{"example.com/team/project": {ReviewModel: "project-model"}}
-	opts, err = resolveRerunOpts(t.Context(), job, cfg, nil, selected)
+	opts, err = resolveRerunOpts(t.Context(), job, cfg, nil, selected, "", nil)
 	require.NoError(t, err)
 	assert.Equal(t, "project-model", opts.Model)
 }
@@ -1330,7 +1389,9 @@ func TestRerunAfterSignInFailureUsesCurrentAgent(t *testing.T) {
 	require.NoError(t, err)
 	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID}))
 	testutil.AssertStatusCode(t, w, http.StatusOK)
-	updated, err := db.GetJobByID(job.ID)
+	rerunID := decodeRerunJobID(t, w)
+	require.NotEqual(t, job.ID, rerunID)
+	updated, err := db.GetJobByID(rerunID)
 	require.NoError(t, err)
 
 	assert.Equal(t, storage.JobStatusQueued, updated.Status)
@@ -1361,10 +1422,10 @@ func TestResolveRerunAgentAfterFailure(t *testing.T) {
 		job                                  storage.ReviewJob
 		wantAgent, wantModel, wantProvider   string
 	}{
-		{"other failure", current, "", "codex", moved, "", "current-model", "current-provider"},
-		{"review prompt", current, "", "codex", prompt, "", "requested-model", ""},
-		{"goal review", current, "", "codex", goal, "", "requested-model", ""},
-		{"backup is the stored agent", "codex", stored, "missing-codex-command", requested, "", "requested-model", ""},
+		{"other failure", current, "", "codex", moved, stored, "current-model", "current-provider"},
+		{"review prompt", current, "", "codex", prompt, stored, "requested-model", ""},
+		{"goal review", current, "", "codex", goal, stored, "requested-model", ""},
+		{"backup is the stored agent", "codex", stored, "missing-codex-command", requested, stored, "requested-model", ""},
 		{"backup is another agent", "codex", current, "missing-codex-command", requested, current, "backup-model", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1374,7 +1435,7 @@ func TestResolveRerunAgentAfterFailure(t *testing.T) {
 			cfg.DefaultBackupAgent, cfg.DefaultBackupModel = tt.backup, "backup-model"
 			job := tt.job
 			job.Agent, job.RepoPath = stored, repoPath
-			opts, err := resolveRerunOpts(t.Context(), &job, cfg, nil, "")
+			opts, err := resolveRerunOpts(t.Context(), &job, cfg, nil, "", "", nil)
 			require.NoError(t, err)
 			assert.Equal(tt.wantAgent, opts.Agent)
 			assert.Equal(tt.wantModel, opts.Model)

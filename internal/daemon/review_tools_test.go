@@ -72,10 +72,15 @@ func TestRerunWithAgentThatCannotEnforceStrictToolsKeepsReview(t *testing.T) {
 	w = serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID, Agent: supported}))
 
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	rerun, err := db.GetJobByID(job.ID)
+	rerunID := decodeRerunJobID(t, w)
+	require.NotEqual(t, job.ID, rerunID)
+	rerun, err := db.GetJobByID(rerunID)
 	require.NoError(t, err)
 	assert.Equal(t, supported, rerun.Agent)
 	assert.Equal(t, storage.JobStatusQueued, rerun.Status)
+	origReview, err := db.GetReviewByJobID(job.ID)
+	require.NoError(t, err)
+	assert.Contains(t, origReview.Output, "the stored findings")
 }
 
 func TestPanelRerunKeepsFrozenToolPolicy(t *testing.T) {

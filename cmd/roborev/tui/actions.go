@@ -177,33 +177,28 @@ func (m model) callPauseAPI(paused bool) error {
 	return err
 }
 
-// startRerun captures rollback state and updates the queue before sending the request.
+// startRerun records an in-flight rerun and sends the request. Every rerun
+// creates a new job on the daemon, so the source row stays untouched as history.
 func (m *model) startRerun(job *storage.ReviewJob, selectedAgent string) tea.Cmd {
+	return m.startRerunWithReply(job, selectedAgent, nil)
+}
+
+func (m *model) startRerunWithReply(
+	job *storage.ReviewJob, selectedAgent string, ctrlRespCh chan<- controlResponse,
+) tea.Cmd {
 	snap := rerunSnapshot{
 		jobID: job.ID, agent: selectedAgent, oldAgent: job.Agent,
 		oldStatus: job.Status, oldStartedAt: job.StartedAt,
 		oldFinishedAt: job.FinishedAt, oldError: job.Error,
 		oldClosed: job.Closed, oldVerdict: job.Verdict,
-		spawnsNewRun: job.IsSynthesisJob(),
+		spawnsNewRun: true,
+		ctrlRespCh:   ctrlRespCh,
 	}
-	if snap.spawnsNewRun {
-		// Panel reruns create a new run; the original row remains history.
-		m.markPanelRerunInFlight(job.ID)
-	} else {
-		if selectedAgent != "" {
-			job.Agent = selectedAgent
-		}
-		job.Status = storage.JobStatusQueued
-		job.StartedAt = nil
-		job.FinishedAt = nil
-		job.Error = ""
-		job.Closed = nil
-		job.Verdict = nil
-	}
+	m.markPanelRerunInFlight(job.ID)
 	return m.rerunJob(snap)
 }
 
-// rerunJob sends a rerun request to the server for failed/canceled jobs.
+// rerunJob sends a rerun request to the server for terminal jobs.
 func (m model) rerunJob(snap rerunSnapshot) tea.Cmd {
 	return func() tea.Msg {
 		body := &daemonclient.RerunJobRequest{JobID: snap.jobID}
@@ -219,8 +214,13 @@ func (m model) rerunJob(snap rerunSnapshot) tea.Cmd {
 		if resp != nil && resp.StatusCode != http.StatusOK {
 			err = apiStatusError(resp.StatusCode, resp.Body)
 		}
+		var newJobID int64
+		if err == nil && resp != nil && resp.JSON200 != nil {
+			newJobID = resp.JSON200.JobID
+		}
 		return rerunResultMsg{
 			jobID:         snap.jobID,
+			newJobID:      newJobID,
 			agent:         snap.agent,
 			oldAgent:      snap.oldAgent,
 			oldState:      snap.oldStatus,
@@ -230,13 +230,13 @@ func (m model) rerunJob(snap rerunSnapshot) tea.Cmd {
 			oldClosed:     snap.oldClosed,
 			oldVerdict:    snap.oldVerdict,
 			spawnsNewRun:  snap.spawnsNewRun,
+			ctrlRespCh:    snap.ctrlRespCh,
 			err:           err,
 		}
 	}
 }
 
-// rerunSnapshot captures job state before an optimistic rerun
-// update so it can be rolled back if the server request fails.
+// rerunSnapshot captures job state for a rerun request.
 type rerunSnapshot struct {
 	jobID         int64
 	agent         string
@@ -247,21 +247,10 @@ type rerunSnapshot struct {
 	oldError      string
 	oldClosed     *bool
 	oldVerdict    *string
-	// spawnsNewRun is true when the daemon will answer this rerun by
-	// enqueueing a BRAND-NEW run with new job IDs instead of re-running
-	// this job in place -- i.e. this job is a panel synthesis parent
-	// (internal/daemon/server.go routes those to rerunPanelRun, which
-	// clones the members and the synthesis row under a fresh
-	// panel_run_uuid and leaves the original run intact as history).
-	//
-	// Captured HERE, at dispatch, rather than looked up when the result
-	// lands: both dispatchers already hold the job, whereas by the time
-	// rerunResultMsg arrives the job may have left m.jobs (a filter change
-	// or a refresh), and a failed lookup would silently pick the wrong
-	// branch in handleRerunResultMsg -- which is the one thing this flag
-	// exists to get right. See that handler and m.jobAttemptGen's contract
-	// clause 2 (tui.go).
+	// spawnsNewRun is true because every daemon rerun enqueues a new job (or
+	// panel run) with fresh IDs and leaves the source row intact as history.
 	spawnsNewRun bool
+	ctrlRespCh   chan<- controlResponse
 }
 
 func (m model) submitComment(jobID int64, text string) tea.Cmd {

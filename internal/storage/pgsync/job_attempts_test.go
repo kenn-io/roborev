@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -70,5 +71,9 @@ func TestPulledCanceledAttemptReleasesUnregisteredClaim(t *testing.T) {
 	defer cancel()
 	_, err = env.db.StartJobAttempt(ctx, job, "old-worker", cancel)
 	require.ErrorIs(t, err, sql.ErrNoRows)
-	require.NoError(t, env.db.ReenqueueJob(job.ID, storage.ReenqueueOpts{}))
+	rerun, _, err := env.db.EnqueueRerunJob(t.Context(), job.ID, storage.EnqueueOpts{
+		RepoID: job.RepoID, CommitID: job.CommitIDValue(), GitRef: job.GitRef, Agent: job.Agent,
+	}, uuid.Nil(), nil)
+	require.NoError(t, err)
+	assert.NotEqual(t, job.ID, rerun.ID)
 }

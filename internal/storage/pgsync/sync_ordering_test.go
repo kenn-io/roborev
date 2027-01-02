@@ -285,8 +285,8 @@ func TestMarkJobsSyncedSkipsRowsChangedSinceSnapshot(t *testing.T) {
 		{name: "updated_at changed", diverge: set(`updated_at = '2026-06-08T00:00:00Z'`)},
 		{name: "cost captured", diverge: set(`token_usage = '{"has_cost":true,"total_cost_usd":0.5}'`)},
 		{name: "re-enqueued", unpushed: true, diverge: func(t *testing.T, h *syncTestHelper, jobID int64) {
-			// ReenqueueJob also sets updated_at; pin it back to the same second.
-			require.NoError(t, h.db.ReenqueueJob(jobID, storage.ReenqueueOpts{}))
+			// Simulate an attempt reset that sets updated_at; pin it back to the same second.
+			simulateLegacyInPlaceRerun(t, h.db, jobID, "")
 			set(`updated_at = ?`, second)(t, h, jobID)
 		}},
 		{name: "session_id changed", diverge: set(`session_id = 's2'`)},

@@ -1144,8 +1144,8 @@ to keep something as it is.
 A compact review stays open like any other review, so a later `roborev compact`
 can select it as a source, recheck its findings against the newer code, and
 replace it. A failed or canceled compact can be rerun; a completed one cannot,
-because rerunning would delete the only copy of the findings its closed sources
-handed over. Run `roborev compact` again instead.
+because its closed sources are already reconciled against that snapshot. Run
+`roborev compact` again instead.
 
 ## Review Statistics
 
@@ -1421,11 +1421,12 @@ per review, or fractional rates as named below.
 
 The report separates enrolled subjects, review units, pending units, and
 failed/canceled/skipped units. It describes the **latest retained attempts**:
-automatic retries and standalone reruns can replace earlier failures, timing,
-and usage. It does not recover historical attempt spend. A panel's synthesis
-alone supplies verdicts and findings; every member, including non-voting
-members, and synthesis contributes spend. Missing components and running
-advisory members keep panel cost incomplete.
+automatic retries can replace earlier failures, timing, and usage on a job,
+while manual reruns create new job entries with their own history. It does not
+recover historical attempt spend. A panel's synthesis alone supplies verdicts
+and findings; every member, including non-voting members, and synthesis
+contributes spend. Missing components and running advisory members keep panel
+cost incomplete.
 
 | Metric | Meaning and direction |
 |--------|-----------------------|

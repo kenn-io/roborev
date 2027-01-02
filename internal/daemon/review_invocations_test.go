@@ -118,22 +118,32 @@ func TestSuppliedReviewInvocationHistorySurvivesRetryAndRerun(t *testing.T) {
 	require.NotNil(t, decoded.Invocations[0].Usage.InputTokens)
 	assert.Equal(int64(10), *decoded.Invocations[0].Usage.InputTokens)
 	assert.Equal(2, calls)
-	_, err = server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: job.ID}})
+	rerunOut, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: job.ID}})
 	require.NoError(t, err)
+	require.NotEqual(t, job.ID, rerunOut.Body.JobID)
 	claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
+	require.Equal(t, rerunOut.Body.JobID, claimed.ID)
 	server.workerPool.ProcessJob(jobtest.TestWorkerID, claimed)
 	w := httptest.NewRecorder()
 	server.httpServer.Handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/job/invocations?job_id=%d", job.ID), nil))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	var response struct {
+	var origResponse struct {
 		Invocations []invocation `json:"invocations"`
 	}
-	testutil.DecodeJSON(t, w, &response)
-	require.Len(t, response.Invocations, 4)
-	assert.Equal(first, response.Invocations[:3])
-	assert.Greater(response.Invocations[3].ID, first[2].ID)
+	testutil.DecodeJSON(t, w, &origResponse)
+	assert.Equal(first, origResponse.Invocations, "original job invocation history stays intact across rerun")
+
+	w2 := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(w2, httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/job/invocations?job_id=%d", rerunOut.Body.JobID), nil))
+	require.Equal(t, http.StatusOK, w2.Code, w2.Body.String())
+	var rerunResponse struct {
+		Invocations []invocation `json:"invocations"`
+	}
+	testutil.DecodeJSON(t, w2, &rerunResponse)
+	require.Len(t, rerunResponse.Invocations, 1)
+	assert.Greater(rerunResponse.Invocations[0].ID, first[2].ID)
 }
 
 func TestSuppliedReviewInvocationPersistenceFailureDoesNotRetryAgent(t *testing.T) {

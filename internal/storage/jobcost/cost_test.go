@@ -319,20 +319,19 @@ func TestGetCostAggregateRerunClearsStaleCost(t *testing.T) {
 	commit := storagetest.CreateCommit(t, db, repo.ID, "rerun-sha")
 	job := storagetest.EnqueueJob(t, db, repo.ID, commit.ID, "rerun-sha")
 
-	// First run completes with reported cost.
-	storagetest.SetJobStatus(t, db, job.ID, storage.JobStatusDone)
+	// First run is claimed with reported cost, then retried: retry clears the
+	// prior attempt's cost and agent-ran marker.
+	claimed, err := db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.Equal(t, job.ID, claimed.ID)
 	storagetest.SeedCost(t, db, job.ID, `{"cost_usd":5.00,"has_cost":true}`)
 
 	opts := CostOptions{RepoPaths: []string{repo.RootPath}}
-	before, err := GetCostAggregate(db, opts)
+	retried, err := db.RetryJob(job.ID, "worker", 2, 0)
 	require.NoError(t, err)
-	assert.Equal(1, before.JobsWithCost, "first run is priced")
-	assert.InDelta(5.00, before.TotalUSD, 0.0001)
-
-	// Re-enqueue: this clears the prior attempt's cost and agent-ran marker.
-	require.NoError(t, db.ReenqueueJob(job.ID, storage.ReenqueueOpts{}))
+	require.True(t, retried)
 	assert.False(storagetest.GetJobAgentInvoked(t, db, job.ID),
-		"rerun clears the prior attempt's agent-ran marker")
+		"retry clears the prior attempt's agent-ran marker")
 
 	// The second run's agent runs (agent_invoked set) but reports no cost.
 	storagetest.SetJobStatus(t, db, job.ID, storage.JobStatusDone)
@@ -406,10 +405,10 @@ func TestCostAggregateDroppedAttempt(t *testing.T) {
 				require.True(t, changed)
 			case "usage only":
 				// Older jobs recorded usage without an invocation mark.
-				storagetest.SetJobStatus(t, db, id, storage.JobStatusDone)
 				_, err = db.ExecContext(t.Context(), "UPDATE review_jobs SET agent_invoked = 0 WHERE id = ?", id)
 				require.NoError(t, err)
-				err = db.ReenqueueJob(id, storage.ReenqueueOpts{})
+				changed, err = db.RetryJob(id, "worker", 2, 0)
+				require.True(t, changed)
 			default:
 				changed, err = db.RetryJob(id, "worker", 2, 0)
 				require.True(t, changed)

@@ -344,7 +344,9 @@ func TestExperimentStandaloneRerunPreservesFrozenPlan(t *testing.T) {
 	recorder := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID}))
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 
-	rerun, err := db.GetJobByID(job.ID)
+	rerunID := decodeRerunJobID(t, recorder)
+	require.NotEqual(t, job.ID, rerunID)
+	rerun, err := db.GetJobByID(rerunID)
 	require.NoError(t, err)
 	assert.Equal(t, storage.JobStatusQueued, rerun.Status)
 	assert.Equal(t, "test", rerun.Agent)

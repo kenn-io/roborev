@@ -42,9 +42,9 @@ func TestPulledContentKeepsNewerLocalAttempt(t *testing.T) {
 				require.NoError(t, UpsertPulledJob(db, remote, repo.ID, nil))
 				var id int64
 				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT id FROM review_jobs WHERE uuid = ?`, remote.UUID).Scan(&id))
-				// Reruns must advance at PostgreSQL's microsecond precision,
-				// even in the same clock tick or behind the imported clock.
-				require.NoError(t, db.ReenqueueJob(id, storage.ReenqueueOpts{}))
+				// Legacy in-place reruns advance at PostgreSQL's microsecond
+				// precision even in the same clock tick or behind the imported clock.
+				simulateLegacyInPlaceRerun(t, db, id, "")
 				job, err := db.ClaimJob("local-worker")
 				require.NoError(t, err)
 				require.NotNil(t, job)
@@ -266,7 +266,7 @@ func TestReviewAcknowledgmentKeepsReplacementAndEditsPending(t *testing.T) {
 				require.NoError(t, err)
 				require.Len(t, pushed, 1)
 				if rerun {
-					require.NoError(t, h.db.ReenqueueJob(job.ID, storage.ReenqueueOpts{}))
+					simulateLegacyInPlaceRerun(t, h.db, job.ID, "")
 					storagetest.ClaimJob(t, h.db, "rerun-worker")
 					require.NoError(t, testutil.CompleteReviewFixture(h.db, job.ID, "test", "rerun prompt", "New result."))
 					require.NoError(t, MarkJobSynced(h.db, job.ID))

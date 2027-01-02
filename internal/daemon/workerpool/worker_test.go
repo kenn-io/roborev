@@ -458,14 +458,21 @@ func TestCanceledJobCannotRerunUntilBlockedAgentExits(t *testing.T) {
 	require.True(t, tc.Pool.CancelJob(job.ID))
 	<-cancelObserved
 
-	require.ErrorIs(t, tc.DB.ReenqueueJob(job.ID, storage.ReenqueueOpts{}), sql.ErrNoRows)
+	_, _, err := tc.DB.EnqueueRerunJob(t.Context(), job.ID, storage.EnqueueOpts{
+		RepoID: job.RepoID, CommitID: job.CommitIDValue(), GitRef: job.GitRef, Agent: job.Agent,
+	}, uuid.Nil(), nil)
+	require.ErrorIs(t, err, sql.ErrNoRows)
 
 	releaseAgent()
 	<-finished
 	updated, err := tc.DB.GetJobByID(job.ID)
 	require.NoError(t, err)
 	assert.Empty(t, updated.WorkerID)
-	require.NoError(t, tc.DB.ReenqueueJob(job.ID, storage.ReenqueueOpts{}))
+	rerun, _, err := tc.DB.EnqueueRerunJob(t.Context(), job.ID, storage.EnqueueOpts{
+		RepoID: job.RepoID, CommitID: job.CommitIDValue(), GitRef: job.GitRef, Agent: job.Agent,
+	}, uuid.Nil(), nil)
+	require.NoError(t, err)
+	assert.NotEqual(t, job.ID, rerun.ID)
 }
 
 func TestWorkerPoolCancelInvalidJob(t *testing.T) {
@@ -1827,17 +1834,16 @@ func TestProcessJob_PromotedAutoDesignAppendsExistingClassifierLog(t *testing.T)
 	assert.Contains(t, string(data), "design review progress")
 }
 
-func TestProcessJob_RerunClearsLogBeforeSetupFailure(t *testing.T) {
+func TestProcessJob_RetryClearsLogBeforeSetupFailure(t *testing.T) {
 	daemontest.SetupTestEnv(t)
 	tc := newWorkerTestContext(t, 1)
 
 	job := tc.createAndClaimJob(t, "missing-ref", "worker-old-attempt")
-	failed, err := tc.DB.FailJob(job.ID, "worker-old-attempt", "old attempt failed")
-	require.NoError(t, err)
-	require.True(t, failed)
 	require.NoError(t, os.MkdirAll(joblog.JobLogDir(), 0o700))
 	require.NoError(t, os.WriteFile(joblog.JobLogPath(job.ID), []byte("old attempt output\n"), 0o600))
-	require.NoError(t, tc.DB.ReenqueueJob(job.ID, storage.ReenqueueOpts{}))
+	retried, err := tc.DB.RetryJob(job.ID, "worker-old-attempt", 3, 0)
+	require.NoError(t, err)
+	require.True(t, retried)
 
 	rerun, err := tc.DB.ClaimJob("worker-new-attempt")
 	require.NoError(t, err)

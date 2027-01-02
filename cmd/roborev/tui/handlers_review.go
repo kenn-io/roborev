@@ -155,15 +155,11 @@ func (m model) handleRerunKey() (tea.Model, tea.Cmd) {
 	}
 	if job.Status == storage.JobStatusDone || job.Status == storage.JobStatusFailed ||
 		job.Status == storage.JobStatusCanceled || job.Status == storage.JobStatusSkipped {
-		// A synthesis parent's row stays terminal while its rerun is in
-		// flight (see below), so the status check above cannot suppress
-		// a second press the way it does for an ordinary job. Without
-		// this, a fast double-'r' spawns two full panel runs: the daemon
-		// accepts both, since the status IT checks is this same
-		// unchanged row. See panelRerunInFlight (tui.go).
-		if job.IsSynthesisJob() && m.panelRerunInFlight[job.ID] {
+		// Every rerun creates a new job while leaving the source row terminal,
+		// so suppress a second press until the first request completes.
+		if m.panelRerunInFlight[job.ID] {
 			m.setFlash(
-				fmt.Sprintf("Panel rerun already in progress for job #%d", job.ID),
+				fmt.Sprintf("Rerun already in progress for job #%d", job.ID),
 				3*time.Second, m.currentView,
 			)
 			return m, nil
@@ -304,6 +300,13 @@ func (m model) submitRerunAgentChoice() (tea.Model, tea.Cmd) {
 	}
 	selectedAgent := m.rerunAgentOptions[m.rerunAgentSelected]
 	m.closeRerunAgentPicker()
+	if m.panelRerunInFlight[job.ID] {
+		m.setFlash(
+			fmt.Sprintf("Rerun already in progress for job #%d", job.ID),
+			3*time.Second, viewQueue,
+		)
+		return m, nil
+	}
 	cmd := m.startRerun(job, selectedAgent)
 	return m, cmd
 }

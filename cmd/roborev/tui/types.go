@@ -358,6 +358,7 @@ type pauseResultMsg struct {
 }
 type rerunResultMsg struct {
 	jobID         int64
+	newJobID      int64
 	agent         string
 	oldAgent      string
 	oldState      storage.JobStatus
@@ -371,6 +372,7 @@ type rerunResultMsg struct {
 	// enqueueing a new run with NEW job IDs, so nothing about THIS job's
 	// loaded content or in-flight fetches was superseded.
 	spawnsNewRun bool
+	ctrlRespCh   chan<- controlResponse
 	err          error
 }
 type (

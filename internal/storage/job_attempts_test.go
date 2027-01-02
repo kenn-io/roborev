@@ -6,6 +6,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -187,7 +188,13 @@ func TestRetryAndFailoverPreserveOnlyCIPrebuiltRubric(t *testing.T) {
 					released, releaseErr := env.db.ReleaseCanceledJob(job.ID, "worker")
 					require.NoError(t, releaseErr)
 					require.True(t, released)
-					err = env.db.ReenqueueJob(job.ID, ReenqueueOpts{})
+					rerunJob, _, rerunErr := env.db.EnqueueRerunJob(t.Context(), job.ID, EnqueueOpts{
+						RepoID: job.RepoID, CommitID: job.CommitIDValue(), GitRef: job.GitRef, Agent: job.Agent,
+					}, uuid.Nil(), nil)
+					err = rerunErr
+					if rerunJob != nil {
+						job = rerunJob
+					}
 					changed = true
 				}
 				require.NoError(t, err)

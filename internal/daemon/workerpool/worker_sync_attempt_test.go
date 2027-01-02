@@ -2,7 +2,6 @@ package workerpool
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json/jsontext"
 	"io"
 	"sync"
@@ -63,9 +62,6 @@ func TestSyncReplacementStopsBlockedWorker(t *testing.T) {
 		StructuredOutput: jsontext.Value(`{"schema_version":2,"summary":"Newer failure.","verdict":"fail","findings":[{"severity":"high","problem":"Missing record.","fix":"Keep the record.","location":null}]}`),
 		CreatedAt:        time.Now(), UpdatedAt: time.Now(), UpdatedByMachineID: remote.SourceMachineID,
 	}))
-	// The process is still unwinding; a rerun must not reuse its stream or
-	// cancellation registration until the old worker has finished cleanup.
-	require.ErrorIs(t, tc.DB.ReenqueueJob(job.ID, storage.ReenqueueOpts{}), sql.ErrNoRows)
 	// The worker executes real Git and SQLite I/O outside virtual time.
 	assert.True(t, jobtest.WaitForUpdateSignal(canceled, time.Second), "sync must cancel the displaced worker")
 	releaseAgent()
@@ -81,7 +77,11 @@ func TestSyncReplacementStopsBlockedWorker(t *testing.T) {
 		event := <-events
 		assert.NotContains(t, []string{"review.completed", "review.closed", "review.canceled"}, event.Type)
 	}
-	require.NoError(t, tc.DB.ReenqueueJob(job.ID, storage.ReenqueueOpts{}))
+	rerun, _, err := tc.DB.EnqueueRerunJob(t.Context(), job.ID, storage.EnqueueOpts{
+		RepoID: job.RepoID, CommitID: job.CommitIDValue(), GitRef: job.GitRef, Agent: job.Agent,
+	}, uuid.Nil(), nil)
+	require.NoError(t, err)
+	assert.NotEqual(t, job.ID, rerun.ID)
 }
 
 func TestCanceledClaimDoesNotStartAgent(t *testing.T) {
@@ -166,7 +166,11 @@ func TestRejectedWaitingClaimReleasesCanceledOwnership(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, storage.JobStatusCanceled, current.Status)
 	assert.Empty(t, current.WorkerID)
-	require.NoError(t, tc.DB.ReenqueueJob(job.ID, storage.ReenqueueOpts{}))
+	rerun, _, err := tc.DB.EnqueueRerunJob(t.Context(), job.ID, storage.EnqueueOpts{
+		RepoID: job.RepoID, CommitID: job.CommitIDValue(), GitRef: job.GitRef, Agent: job.Agent,
+	}, uuid.Nil(), nil)
+	require.NoError(t, err)
+	assert.NotEqual(t, job.ID, rerun.ID)
 }
 
 func TestWaitingClaimTimeoutCleansOnlyItsOwnClaim(t *testing.T) {

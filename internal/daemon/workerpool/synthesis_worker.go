@@ -391,7 +391,9 @@ func (wp *WorkerPool) completeSynthesisLocked(
 			output = storage.IncompletePanelOutput(output)
 		}
 	}
-	completeErr := wp.db.CompleteJobResult(job.ID, agentName, storage.ReviewCompletion{
+	// completeSynthesisLocked has no caller context; completion persistence
+	// runs to finish after the synthesis agent has exited.
+	closedSourceJobID, completeErr := wp.db.CompleteJobResultWithSuperseded(context.Background(), job.ID, agentName, storage.ReviewCompletion{
 		Output: output, Verdict: res.review.Verdict, StructuredOutput: res.review.StructuredOutput, MinSeverity: res.review.MinSeverity,
 	})
 	if completeErr != nil {
@@ -417,6 +419,7 @@ func (wp *WorkerPool) completeSynthesisLocked(
 			workerID, job.ID, j.Status)
 		return
 	}
+	wp.broadcastSupersededRerunClosed(context.Background(), workerID, closedSourceJobID)
 	wp.InvalidateBudgetSpend()
 	if tokenUsage != nil {
 		wp.storeTokenUsageForSession(workerID, job, *tokenUsage)

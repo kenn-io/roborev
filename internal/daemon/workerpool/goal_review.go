@@ -121,7 +121,13 @@ func (wp *WorkerPool) processGoalReview(ctx context.Context, workerID string, jo
 	}
 	completed := false
 	wp.runAttemptTransition(workerID, job, func() {
-		if err := wp.db.CompleteJobResult(job.ID, a.Name(), storage.ReviewCompletion{Output: output, Verdict: storage.VerdictFromPassed(len(findings) == 0), StructuredOutput: jsontext.Value(raw)}); err != nil {
+		// Completion must finish after the review deadline; the running-status
+		// guard still honors cancellation.
+		closedSourceJobID, err := wp.db.CompleteJobResultWithSuperseded(
+			context.WithoutCancel(ctx),
+			job.ID, a.Name(), storage.ReviewCompletion{Output: output, Verdict: storage.VerdictFromPassed(len(findings) == 0), StructuredOutput: jsontext.Value(raw)},
+		)
+		if err != nil {
 			log.Printf("[%s] store goal review: %v", workerID, err)
 			// Same rule as other non-fix jobs: no rerun after the agent finished.
 			wp.failNonRetryableJobLocked(workerID, job, a.Name(), fmt.Sprintf("store goal review: %v", err))
@@ -132,6 +138,7 @@ func (wp *WorkerPool) processGoalReview(ctx context.Context, workerID string, jo
 			return
 		}
 		completed = true
+		wp.broadcastSupersededRerunClosed(ctx, workerID, closedSourceJobID)
 		agent.ClearSignInNeeded(a.Name())
 		verdict := storage.ParseVerdict(output)
 		closed := wp.autoClosePassingReview(workerID, job, verdict)

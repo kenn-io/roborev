@@ -2031,6 +2031,7 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 		storeFailed := func(errorMsg string) {
 			wp.failNonRetryableJobLocked(workerID, job, agentName, errorMsg)
 		}
+		var closedSourceJobID int64
 		if job.JobType == storage.JobTypeCompact {
 			sources := make([]storage.CompactSourceIdentity, 0, len(compactManifest.Sources))
 			for _, source := range compactManifest.Sources {
@@ -2047,7 +2048,9 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 			}
 		} else if job.IsReviewJob() &&
 			agentReview.Verdict != storage.VerdictUnknown {
-			if err := wp.db.CompleteJobResult(
+			var err error
+			closedSourceJobID, err = wp.db.CompleteJobResultWithSuperseded(
+				context.WithoutCancel(ctx),
 				job.ID, agentName, storage.ReviewCompletion{
 					Output:           output,
 					Verdict:          agentReview.Verdict,
@@ -2055,18 +2058,26 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 					MinSeverity:      effectiveMinSeverity,
 					FileCoverage:     fileCoverage,
 				},
-			); err != nil {
+			)
+			if err != nil {
 				log.Printf("[%s] Error storing review verdict: %v", workerID, err)
 				storeFailed(fmt.Sprintf("store review: %v", err))
 				return
 			}
-		} else if err := wp.db.CompleteJobResult(job.ID, agentName, storage.ReviewCompletion{
-			Output:       output,
-			FileCoverage: fileCoverage,
-		}); err != nil {
-			log.Printf("[%s] Error storing review: %v", workerID, err)
-			storeFailed(fmt.Sprintf("store review: %v", err))
-			return
+		} else {
+			var err error
+			closedSourceJobID, err = wp.db.CompleteJobResultWithSuperseded(
+				context.WithoutCancel(ctx),
+				job.ID, agentName, storage.ReviewCompletion{
+					Output:       output,
+					FileCoverage: fileCoverage,
+				},
+			)
+			if err != nil {
+				log.Printf("[%s] Error storing review: %v", workerID, err)
+				storeFailed(fmt.Sprintf("store review: %v", err))
+				return
+			}
 		}
 
 		// Verify the job actually completed (not silently skipped due to
@@ -2100,6 +2111,7 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 				wp.Broadcaster.Broadcast(event)
 			}
 		}
+		wp.broadcastSupersededRerunClosed(ctx, workerID, closedSourceJobID)
 
 		verdict := agentReview.Verdict
 		if verdict == storage.VerdictUnknown {
@@ -2255,6 +2267,21 @@ func (wp *WorkerPool) failJobAndInvalidateBudget(jobID int64, workerID, errorMsg
 		wp.InvalidateBudgetSpend()
 	}
 	return updated, err
+}
+
+func (wp *WorkerPool) broadcastSupersededRerunClosed(ctx context.Context, workerID string, sourceJobID int64) {
+	if sourceJobID == 0 || wp.Broadcaster == nil {
+		return
+	}
+	// Post-completion broadcast uses a detached context so search and UI still
+	// see the committed closure even if the review deadline elapsed.
+	sourceJob, err := wp.db.GetJobByIDContext(context.WithoutCancel(ctx), sourceJobID)
+	if err != nil {
+		log.Printf("[%s] Load closed superseded rerun job %d: %v", workerID, sourceJobID, err)
+	}
+	event := events.EventForJob(JobEventType(sourceJob, "closed"), sourceJob, sourceJobID)
+	event.SuppressHooks = true
+	wp.Broadcaster.Broadcast(event)
 }
 
 func (wp *WorkerPool) autoClosePassingReview(

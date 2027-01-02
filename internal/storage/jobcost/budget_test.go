@@ -3,6 +3,7 @@ package jobcost
 import (
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -79,10 +80,14 @@ func TestBudgetSelectionOwnershipAndLifecycle(t *testing.T) {
 	require.NotNil(t, claimed)
 	assert.True(t, claimed.BudgetRoutingLocked)
 	require.NoError(t, db.CompleteJob(job.ID, "test", `{"schema_version":2,"summary":"No issues found.","verdict":"pass","findings":[]}`))
-	require.NoError(t, db.ReenqueueJob(job.ID, storage.ReenqueueOpts{}))
+	rerun, _, err := db.EnqueueRerunJob(t.Context(), job.ID, storage.EnqueueOpts{
+		RepoID: job.RepoID, GitRef: job.GitRef, Agent: "claude-code",
+	}, uuid.Nil(), nil)
+	require.NoError(t, err)
 	claimed, err = db.ClaimJob("worker-d")
 	require.NoError(t, err)
 	require.NotNil(t, claimed)
+	assert.Equal(t, rerun.ID, claimed.ID)
 	assert.False(t, claimed.BudgetRoutingLocked)
 	assert.Equal(t, "claude-code", claimed.Agent)
 	assert.Empty(t, claimed.BackupAgent)
@@ -141,7 +146,7 @@ func TestBudgetFailoverLocksUnroutedJob(t *testing.T) {
 	assert.False(t, ok)
 }
 
-func TestBudgetSpendRerunReplacesPriorCost(t *testing.T) {
+func TestBudgetSpendRerunPreservesPriorCost(t *testing.T) {
 	t.Parallel()
 	db := testutil.OpenTestDB(t)
 	repo := storagetest.CreateRepo(t, db, "/tmp/budget-rerun-repo")
@@ -152,11 +157,13 @@ func TestBudgetSpendRerunReplacesPriorCost(t *testing.T) {
 	spend, err := GetBudgetSpend(db, time.Now())
 	require.NoError(t, err)
 	assert.InDelta(t, 5, spend.TotalUSD, 0.00001)
-	require.NoError(t, db.ReenqueueJob(job.ID, storage.ReenqueueOpts{}))
+	rerun, _, err := db.EnqueueRerunJob(t.Context(), job.ID, storage.EnqueueOpts{RepoID: repo.ID, GitRef: "HEAD", Agent: "test"}, uuid.Nil(), nil)
+	require.NoError(t, err)
+	assert.NotEqual(t, job.ID, rerun.ID)
 	spend, err = GetBudgetSpend(db, time.Now())
 	require.NoError(t, err)
-	assert.Zero(t, spend.TotalUSD)
-	assert.Zero(t, spend.JobsWithCost)
+	assert.InDelta(t, 5, spend.TotalUSD, 0.00001)
+	assert.Equal(t, 1, spend.JobsWithCost)
 }
 
 func TestBudgetSpendIncludesPaidSkippedAttempts(t *testing.T) {

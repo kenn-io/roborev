@@ -9,6 +9,16 @@ All notable changes to roborev, grouped by minor release.
 
 **Upgrade notes**
 
+- Rerunning a job now creates a new job entry with its own ID and UUID instead
+    of resetting the old row in place. The original job, its finished review,
+    its comments, and its recorded spend stay intact while the rerun waits or
+    runs, and if the rerun fails or is canceled. When a rerun succeeds, roborev
+    automatically closes the previous open review in the rerun chain and adds a
+    note pointing to the new job (if that review was already closed, it leaves
+    its close state and comments alone and only adds the note). The TUI control
+    socket's `rerun-job` command now returns `job_id` for the new job. See
+    [TUI](/docs/integrations/tui/) and
+    [Streaming API](/docs/advanced/streaming/).
 - `roborev fix` and `roborev refine` were removed, along with background fix
     jobs in the TUI (the `F` and `T` keys, the Tasks view, and patches). Fix
     findings from your coding agent with

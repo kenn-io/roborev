@@ -553,7 +553,7 @@ func NewJobSyncMark(j SyncableJob) JobSyncMark {
 //     second leaves updated_at byte-identical while token_usage changes from NULL
 //     to the cost. A capture that lands after this mark is handled at the source:
 //     SaveJobTokenUsage clears synced_at so the row re-selects regardless.
-//   - status, session_id, agent_invoked: an attempt reset (ReenqueueJob, RetryJob,
+//   - status, session_id, agent_invoked: an attempt reset (RetryJob, legacy in-place rerun,
 //     FailoverJob, ResetStaleJobs, PromoteClassifyToDesignReview) clears cost
 //     metadata and synced_at in the same second. updated_at and token_usage alone
 //     can still match the snapshot (e.g. an unpriced row re-enqueued in the same

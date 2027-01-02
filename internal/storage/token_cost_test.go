@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"testing"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -142,9 +143,8 @@ func TestAutoDesignJobCapturesTokenUsageBeforeReopen(t *testing.T) {
 	assert.True(t, updated)
 }
 
-// A local rerun of an imported job keeps the remote ownership, so background
-// reconciliation skips it, but the live worker's attempt-scoped capture must
-// still store the usage it observed.
+// A local rerun of an imported job creates a locally owned job that captures
+// token usage and closes the imported review once the rerun succeeds.
 func TestLocallyRerunImportedJobCapturesTokenUsage(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
@@ -158,23 +158,27 @@ func TestLocallyRerunImportedJobCapturesTokenUsage(t *testing.T) {
 		WHERE id = ?`, testUUID("remote-machine"), job.ID)
 	require.NoError(t, err)
 
-	require.NoError(t, db.ReenqueueJob(job.ID, ReenqueueOpts{}))
+	rerunJob, replayed, err := db.EnqueueRerunJob(t.Context(), job.ID, EnqueueOpts{
+		RepoID: job.RepoID, CommitID: job.CommitIDValue(), GitRef: job.GitRef, Agent: job.Agent,
+	}, uuid.Nil(), nil)
+	require.NoError(t, err)
+	require.False(t, replayed)
 	rerun, err := db.ClaimJob("local-worker")
 	require.NoError(t, err)
 	require.NotNil(t, rerun)
-	require.Equal(t, job.ID, rerun.ID)
+	require.Equal(t, rerunJob.ID, rerun.ID)
 	require.NoError(t, db.MarkJobAgentInvoked(
-		job.ID, "local-worker", "codex review",
+		rerun.ID, "local-worker", "codex review",
 	))
 	require.NoError(t, db.SaveJobSessionID(
-		job.ID, "local-worker", "local-rerun-session",
+		rerun.ID, "local-worker", "local-rerun-session",
 	))
 	require.NoError(t, completeReviewFixture(db,
-		job.ID, "codex", "prompt", "No issues found.",
+		rerun.ID, "codex", "prompt", "No issues found.",
 	))
 
 	updated, err := db.BackfillJobTokenUsageIfCurrent(TokenUsageWrite{
-		JobID:             job.ID,
+		JobID:             rerun.ID,
 		SessionID:         "local-rerun-session",
 		TokenUsageJSON:    `{"total_output_tokens":64,"has_cost":true,"cost_usd":0.02}`,
 		ExpectedStartedAt: rerun.StartedAtRaw,
@@ -182,7 +186,7 @@ func TestLocallyRerunImportedJobCapturesTokenUsage(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, updated)
 
-	stored, err := db.GetJobByID(job.ID)
+	stored, err := db.GetJobByID(rerun.ID)
 	require.NoError(t, err)
 	assert.Contains(t, stored.TokenUsage, `"cost_usd":0.02`)
 }
