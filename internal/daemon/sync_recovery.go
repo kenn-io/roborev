@@ -163,6 +163,19 @@ func (s *Server) dbSyncRecoveryHeld() bool {
 	return err == nil && held
 }
 
+// resetStartupStaleJobs resets running jobs left over from before this daemon
+// started when startup skipped ResetStaleJobs due to sync_recovery_hold.
+// Callers must run this while sync_recovery_hold is still active so no worker
+// of this daemon has claimed a job yet.
+func (s *Server) resetStartupStaleJobs() {
+	if !s.startupStaleJobsPending.CompareAndSwap(true, false) {
+		return
+	}
+	if err := s.db.ResetStaleJobs(); err != nil {
+		log.Printf("Warning: failed to reset stale jobs before releasing sync recovery hold: %v", err)
+	}
+}
+
 func (s *Server) humaSyncRecoverPrepare(
 	ctx context.Context, _ *struct{},
 ) (*daemonapi.SyncRecoverPrepareOutput, error) {
@@ -339,9 +352,6 @@ func (s *Server) humaSyncRecover(
 		}
 
 		releaseAfterSuccess := func() {
-			if err := s.db.ResetStaleJobs(); err != nil {
-				log.Printf("Warning: failed to reset stale jobs after sync recovery: %v", err)
-			}
 			s.recoveryHoldGate.setHeld(false)
 			if s.workerPool != nil {
 				s.workerPool.Wake()
@@ -362,6 +372,7 @@ func (s *Server) humaSyncRecover(
 			opts := pgsync.RecoverOptions{
 				TargetDatabaseID: targetDBID,
 				PreviewDigest:    input.Body.PreviewDigest,
+				BeforeClearHold:  s.resetStartupStaleJobs,
 				OnVerified: func() {
 					hctx.SetHeader("Content-Type", "application/x-ndjson")
 					hctx.SetHeader("X-Content-Type-Options", "nosniff")
@@ -409,6 +420,7 @@ func (s *Server) humaSyncRecover(
 		stats, err := s.syncWorker.RecoverNowWithOptions(ctx, pgsync.RecoverOptions{
 			TargetDatabaseID: targetDBID,
 			PreviewDigest:    input.Body.PreviewDigest,
+			BeforeClearHold:  s.resetStartupStaleJobs,
 		}, nil)
 		if err != nil {
 			writeSyncRecoverError(hctx, err)
@@ -440,9 +452,7 @@ func (s *Server) humaSyncRecoverClearHold(
 		}, nil
 	}
 
-	if err := s.db.ResetStaleJobs(); err != nil {
-		log.Printf("Warning: failed to reset stale jobs while clearing sync recovery hold: %v", err)
-	}
+	s.resetStartupStaleJobs()
 	if err := s.db.SetSyncRecoveryHold(ctx, false); err != nil {
 		return nil, huma.Error500InternalServerError("clear sync recovery hold", err)
 	}

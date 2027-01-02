@@ -102,13 +102,17 @@ stays on; a hold taken by `sync recover` itself is released.
 Confirmed recovery verifies the preview and pulls all history from PostgreSQL
 (including reviews authored by this machine) from one consistent server snapshot
 so server records overwrite stale backup rows without pulling unpreviewed
-changes. If the server changed since the preview, recovery shows the updated
-preview and stops without proceeding (leaving the hold active). After the pull,
-recovery pushes every remaining local-only batch and clears the hold only after
-both pull and all push batches finish. If recovery is interrupted or fails, the
-hold stays on so stale rows still cannot upload; rerun `roborev sync recover` to
-finish, or run `roborev sync recover --clear-hold` to release the hold
-immediately (even when PostgreSQL is unreachable or sync is disabled).
+changes. If conflicts changed on the server since the preview, recovery shows
+the updated preview and stops without proceeding (leaving the hold active).
+After the pull, recovery pushes every remaining local-only batch and clears the
+hold only after both pull and all push batches finish. If recovery is
+interrupted or fails, the hold stays on so stale rows still cannot upload; rerun
+`roborev sync recover` to finish, or run `roborev sync recover --clear-hold` to
+release the hold immediately (even when PostgreSQL is unreachable or sync is
+disabled).
+
+Known limits: only changed conflicts lead to a new preview, and a comment that
+PostgreSQL refuses can stay waiting, as with ordinary sync.
 
 Warning: recovery pulls every repository present in PostgreSQL, which restores
 repositories that were deliberately deleted locally.

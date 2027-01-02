@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon/cipoll"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -106,6 +107,120 @@ func TestClearHoldWhenInactiveDoesNotResetRunningJob(t *testing.T) {
 	secondClaim, err := db.ClaimJob("worker-2")
 	require.NoError(t, err)
 	assert.Nil(t, secondClaim, "a second worker must not be able to claim the already-running job")
+}
+
+func TestClearHoldPreservesActiveWorkerJobAndResetsStartupStaleJob(t *testing.T) {
+	t.Parallel()
+
+	t.Run("canceling recovery while a worker runs and clearing hold never resets the running job", func(t *testing.T) {
+		t.Parallel()
+		db := testutil.OpenTestDB(t)
+		cfg := config.DefaultConfig()
+		srv := NewServer(db, cfg, "")
+		srv.syncWorker = pgsync.NewSyncWorker(db, config.SyncConfig{})
+
+		repo, err := db.GetOrCreateRepo(t.TempDir(), "https://example.com/org/cancel-recovery-running.git")
+		require.NoError(t, err)
+		job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "live123", Agent: "test"})
+		require.NoError(t, err)
+		claimed, err := db.ClaimJob("worker-1")
+		require.NoError(t, err)
+		require.NotNil(t, claimed)
+		require.Equal(t, job.ID, claimed.ID)
+
+		// Mark worker-1 as actively running the claimed job in this daemon's pool.
+		srv.workerPool.RunningJobsMu.Lock()
+		srv.workerPool.WorkerJobs["worker-1"] = job.ID
+		srv.workerPool.RunningJobsMu.Unlock()
+
+		synctest.Test(t, func(t *testing.T) {
+			// Start recovery preparation; it persists the hold and blocks waiting for worker-1.
+			prepCtx, cancelPrep := context.WithCancel(t.Context())
+			prepDone := make(chan int, 1)
+			go func() {
+				req := httptest.NewRequestWithContext(prepCtx, http.MethodPost, "/api/sync/recover/prepare", nil)
+				rr := serve(srv, req)
+				prepDone <- rr.Code
+			}()
+			synctest.Wait()
+
+			// Hold is now active while prepare is still waiting for worker-1.
+			held, err := db.IsSyncRecoveryHold()
+			require.NoError(t, err)
+			require.True(t, held)
+			assert.Empty(t, prepDone, "prepare must wait while worker-1 is still running")
+
+			// Cancel prepare while worker-1 is still running, then run --clear-hold.
+			cancelPrep()
+			assert.Equal(t, http.StatusServiceUnavailable, <-prepDone)
+		})
+
+		clearRR := serveHuma(t, srv, http.MethodPost, "/api/sync/recover/clear-hold", nil)
+		require.Equal(t, http.StatusOK, clearRR.Code)
+		var clearResp daemonapi.SyncRecoverClearHoldResponse
+		require.NoError(t, json.Unmarshal(clearRR.Body.Bytes(), &clearResp))
+		assert.True(t, clearResp.Cleared)
+
+		held, err := db.IsSyncRecoveryHold()
+		require.NoError(t, err)
+		assert.False(t, held)
+
+		// Worker-1's running job must remain running and unclaimable by another worker.
+		got, err := db.GetJobByID(job.ID)
+		require.NoError(t, err)
+		assert.Equal(t, storage.JobStatusRunning, got.Status)
+
+		secondClaim, err := db.ClaimJob("worker-2")
+		require.NoError(t, err)
+		assert.Nil(t, secondClaim, "a second worker must not claim a job still owned by worker-1")
+	})
+
+	t.Run("startup hold resets leftover stale job before releasing hold only once", func(t *testing.T) {
+		t.Parallel()
+		db := testutil.OpenTestDB(t)
+		cfg := config.DefaultConfig()
+
+		repo, err := db.GetOrCreateRepo(t.TempDir(), "https://example.com/org/startup-stale.git")
+		require.NoError(t, err)
+		staleJob, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "stale123", Agent: "test"})
+		require.NoError(t, err)
+		claimed, err := db.ClaimJob("dead-daemon-worker")
+		require.NoError(t, err)
+		require.NotNil(t, claimed)
+		require.Equal(t, staleJob.ID, claimed.ID)
+
+		// Persist recovery hold before server starts (simulating --sync-recovery-hold).
+		require.NoError(t, db.SetSyncRecoveryHold(t.Context(), true))
+		srv := NewServer(db, cfg, "")
+
+		// Clearing the startup hold resets the leftover stale job before releasing the hold.
+		clearRR := serveHuma(t, srv, http.MethodPost, "/api/sync/recover/clear-hold", nil)
+		require.Equal(t, http.StatusOK, clearRR.Code)
+		var clearResp daemonapi.SyncRecoverClearHoldResponse
+		require.NoError(t, json.Unmarshal(clearRR.Body.Bytes(), &clearResp))
+		assert.True(t, clearResp.Cleared)
+
+		gotStale, err := db.GetJobByID(staleJob.ID)
+		require.NoError(t, err)
+		assert.Equal(t, storage.JobStatusQueued, gotStale.Status)
+
+		// A worker in this daemon now claims the job. A later hold + clear-hold must not reset it.
+		reclaimed, err := db.ClaimJob("live-worker-1")
+		require.NoError(t, err)
+		require.NotNil(t, reclaimed)
+		require.Equal(t, staleJob.ID, reclaimed.ID)
+
+		require.NoError(t, db.SetSyncRecoveryHold(t.Context(), true))
+		clearRR2 := serveHuma(t, srv, http.MethodPost, "/api/sync/recover/clear-hold", nil)
+		require.Equal(t, http.StatusOK, clearRR2.Code)
+
+		gotLive, err := db.GetJobByID(staleJob.ID)
+		require.NoError(t, err)
+		assert.Equal(t, storage.JobStatusRunning, gotLive.Status)
+		secondClaim, err := db.ClaimJob("live-worker-2")
+		require.NoError(t, err)
+		assert.Nil(t, secondClaim)
+	})
 }
 
 func TestRecoveryHoldGateWaitInFlightDrainsActiveMutation(t *testing.T) {

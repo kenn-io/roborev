@@ -62,6 +62,9 @@ type RecoverOptions struct {
 	// been verified inside the recovery snapshot transaction and right before
 	// pulling from that same snapshot.
 	OnVerified func()
+	// BeforeClearHold runs after pull and all push batches complete, while
+	// sync_recovery_hold is still active in SQLite.
+	BeforeClearHold func()
 }
 
 // ErrRecoveryPreviewStale reports that the PostgreSQL database ID or the set
@@ -651,8 +654,12 @@ func (w *SyncWorker) RecoverNowWithOptions(
 		return nil, fmt.Errorf("local changes remain unuploaded; retry 'roborev sync recover' (recovery hold remains active)")
 	}
 
-	// Recovery pull and all local-only push batches completed cleanly; release
-	// the durable hold so background sync and daemon job claiming resume.
+	// Recovery pull and all local-only push batches completed cleanly; run any
+	// pre-release cleanup (such as resetting startup stale jobs) while the hold
+	// is still active, then release the durable hold so sync and claiming resume.
+	if opts.BeforeClearHold != nil {
+		opts.BeforeClearHold()
+	}
 	if err := w.db.SetSyncRecoveryHold(context.WithoutCancel(ctx), false); err != nil {
 		return nil, fmt.Errorf("clear recovery hold: %w", err)
 	}

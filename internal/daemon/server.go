@@ -109,6 +109,7 @@ type Server struct {
 	syncEnabledAtStart      bool // [sync] needs a restart; reloads leave the worker as started
 	recoveryHoldGate        *recoveryHoldGate
 	recoveryOpMu            *semaphore.Weighted
+	startupStaleJobsPending atomic.Bool
 	ciPoller                *cipoll.CIPoller
 	hookRunner              *hookrun.HookRunner
 	errorLog                *events.ErrorLog
@@ -280,6 +281,7 @@ func newServerWithLogs(
 		recoveryOpMu:       semaphore.NewWeighted(1),
 	}
 	s.recoveryHoldGate = newRecoveryHoldGate(s.dbSyncRecoveryHeld)
+	s.startupStaleJobsPending.Store(s.dbSyncRecoveryHeld())
 	s.agentHealth.repos = s.watchedRepos
 	s.hookRunner.OnKataPublish = s.publishJobFromHook
 	s.updateCoordinator = &updateDrainCoordinator{server: s, now: time.Now}
@@ -428,6 +430,7 @@ func (s *Server) Start(ctx context.Context) error {
 	// stays untouched until PostgreSQL recovery finishes.
 	recoveryHeld := s.dbSyncRecoveryHeld()
 	s.recoveryHoldGate.setHeld(recoveryHeld)
+	s.startupStaleJobsPending.Store(recoveryHeld)
 
 	// Reset stale jobs from previous runs unless a backup recovery hold is active.
 	if !recoveryHeld {
