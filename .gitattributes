@@ -13,13 +13,6 @@ docs/screenshots/expected-assets.txt text eol=lf
 # Generated files. GitHub collapses them in pull request diffs and leaves them
 # out of language stats.
 
-# Lockfiles.
-go.sum linguist-generated=true
-bun.lock linguist-generated=true
-mise.lock linguist-generated=true
-docs/uv.lock linguist-generated=true
-docs/screenshots/package-lock.json linguist-generated=true
-
 # make api-generate: OpenAPI document and Go client. config.yaml, the overlays,
 # the templates, and generate.go are hand-written generator inputs.
 pkg/client/openapi.yaml linguist-generated=true
@@ -40,3 +33,9 @@ internal/skills/claude/roborev-superpowers/SKILL.md linguist-generated=true
 
 # make web-restore: placeholder written by web/scripts/embed-assets.ts.
 internal/web/dist/index.html linguist-generated=true
+
+# Lockfiles. GitHub collapses them in pull request diffs.
+*.lock linguist-generated=true
+**/.mise/locks/** linguist-generated=true
+go.sum linguist-generated=true
+package-lock.json linguist-generated=true
