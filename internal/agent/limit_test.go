@@ -53,6 +53,10 @@ func TestClassifyLimitNegativeCases(t *testing.T) {
 		{"unrelated error", "exit status 1: file not found"},
 		{"benign mention of limit", "limit set to 100 in config"},
 		{"benign rate limit (transient, no rule produces it day 1)", "429 rate limit, retrying"},
+		{"project test output with quoted upload quota exceeded", "droid failed: exit status 1\nstderr: expected 'upload quota exceeded' banner"},
+		{"project test output with double-quoted quota exceeded", `stderr: expected "quota exceeded" toast`},
+		{"filesystem disk quota error", "stderr: write failed: disk quota exceeded on /tmp"},
+		{"partial review output mentioning quota exceeded", "agent: claude-code failed\npartial output: quota exceeded\nexit status 1"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

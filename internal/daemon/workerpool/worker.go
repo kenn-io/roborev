@@ -1985,7 +1985,7 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 				review.PromptTooLargeMessage(promptFileSize, unable), splitSource)
 			return
 		}
-		wp.failOrRetryAgentExecutionContext(ctx, workerID, job, agentName, agent.Executable(a), err)
+		wp.failOrRetryAgentRunContext(ctx, workerID, job, a, agentName, err)
 		return
 	}
 	if wp.HandleUpdateInterruption(ctx, workerID, job) {
@@ -2341,10 +2341,33 @@ func (wp *WorkerPool) FailOrRetryAgentContext(
 // pre-protocol failures skip same-agent retries and use the non-retryable
 // backup path; recognized quota, session, and transient signals retain their
 // existing behavior.
+func (wp *WorkerPool) failOrRetryAgentRunContext(
+	ctx context.Context,
+	workerID string,
+	job *storage.ReviewJob,
+	a agent.Agent,
+	agentName string,
+	executionErr error,
+) {
+	wp.failOrRetryAgentExecutionWithAgentContext(ctx, workerID, job, a, agentName, agent.Executable(a), executionErr)
+}
+
 func (wp *WorkerPool) failOrRetryAgentExecutionContext(
 	ctx context.Context,
 	workerID string,
 	job *storage.ReviewJob,
+	agentName string,
+	executable string,
+	executionErr error,
+) {
+	wp.failOrRetryAgentExecutionWithAgentContext(ctx, workerID, job, nil, agentName, executable, executionErr)
+}
+
+func (wp *WorkerPool) failOrRetryAgentExecutionWithAgentContext(
+	ctx context.Context,
+	workerID string,
+	job *storage.ReviewJob,
+	a agent.Agent,
 	agentName string,
 	executable string,
 	executionErr error,
@@ -2368,8 +2391,18 @@ func (wp *WorkerPool) failOrRetryAgentExecutionContext(
 	if !attached {
 		classification = wp.Classify(agent.CanonicalName(agentName), errorMsg)
 	}
-	if (classification.Kind == agent.LimitKindNone || classification.Kind == agent.LimitKindPermanent) &&
-		(classification.SignIn || agent.IsSignInError(errorMsg)) {
+	signInFailure := false
+	if classification.Kind == agent.LimitKindNone || classification.Kind == agent.LimitKindPermanent {
+		if classification.SignIn {
+			signInFailure = true
+		} else if agent.IsSignInError(errorMsg) {
+			// When the agent CLI supports a direct login-status probe, trust a
+			// positive probe result so echoed error text never marks a signed-in
+			// CLI as signed out or skips retries.
+			signInFailure = agent.ProbeSignInStatus(ctx, a) != agent.SignInProbeSignedIn
+		}
+	}
+	if signInFailure {
 		// Retrying cannot help until the person signs in.
 		agent.MarkSignInNeeded(agentName, executable)
 		wp.failoverOrFailNonRetryableAgentContext(

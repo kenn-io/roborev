@@ -1339,6 +1339,59 @@ func TestRerunAfterSignInFailureUsesCurrentAgent(t *testing.T) {
 	assert.Empty(t, updated.Provider)
 }
 
+func TestRerunAfterFailoverRestoresOriginalAgentAndBackup(t *testing.T) {
+	const primary, backup = "failover-primary", "failover-backup"
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: primary})
+	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: backup})
+
+	db := testutil.OpenTestDB(t)
+	gitRepo := testutil.NewTestRepoWithCommit(t)
+	sha := gitRepo.HeadSHA()
+	cfg := config.DefaultConfig()
+	cfg.DefaultAgent = primary
+	cfg.DefaultModel = "primary-model"
+	cfg.DefaultBackupAgent = backup
+	cfg.DefaultBackupModel = "backup-model"
+	server := NewServer(db, cfg, "")
+
+	repo, err := db.GetOrCreateRepo(gitRepo.Path())
+	require.NoError(t, err)
+	commit, err := db.GetOrCreateCommit(repo.ID, sha, "Author", "Subject", time.Now())
+	require.NoError(t, err)
+
+	job, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID: repo.ID, CommitID: commit.ID, GitRef: sha,
+		Agent: primary, Model: "primary-model",
+		BackupAgent: backup, BackupModel: "backup-model",
+	})
+	require.NoError(t, err)
+
+	claimed, err := db.ClaimJob("worker-1")
+	require.NoError(t, err)
+	require.Equal(t, job.ID, claimed.ID)
+
+	failedOver, err := db.FailoverJobToTarget(t.Context(), job.ID, "worker-1", backup, "backup-model", "", "")
+	require.NoError(t, err)
+	require.True(t, failedOver)
+
+	claimedBackup, err := db.ClaimJob("worker-2")
+	require.NoError(t, err)
+	require.Equal(t, backup, claimedBackup.Agent)
+	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, backup, "prompt", "No issues found."))
+
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID}))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	rerun, err := db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, storage.JobStatusQueued, rerun.Status)
+	assert.Equal(t, primary, rerun.Agent)
+	assert.Equal(t, "primary-model", rerun.Model)
+	assert.Equal(t, backup, rerun.BackupAgent)
+	assert.Equal(t, "backup-model", rerun.BackupModel)
+	assert.Empty(t, rerun.BudgetOriginalAgent)
+}
+
 func TestResolveRerunAgentAfterFailure(t *testing.T) {
 	const stored, current = "rerun-kept", "rerun-current"
 	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: stored})

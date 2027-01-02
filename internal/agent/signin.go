@@ -13,13 +13,32 @@ import (
 	"go.kenn.io/roborev/internal/agent/launch"
 )
 
-// signInErrorPattern matches the output that supported agent CLIs print when
-// they run without a signed-in account. It lists only wording those CLIs
-// produce, so a stray 401 in echoed tool output doesn't match.
-var signInErrorPattern = regexp.MustCompile(
-	`(?i)not logged in|not signed in|please (?:run /login|log ?in|sign ?in)|` +
-		`please set an auth method`,
+// signInMessagePattern matches CLI sign-in failure wording only when it starts
+// an error line or error-envelope segment, rather than appearing mid-sentence
+// inside echoed project code or test output (for example "cart shown when the
+// user is not logged in").
+var signInMessagePattern = regexp.MustCompile(
+	`^(?:(?:you(?:'re| are)\s+)?not (?:logged|signed) in(?:\b|$)|` +
+		`please (?:run /login|log ?in|sign ?in)(?:\b|$)|` +
+		`please set an auth method(?:\b|$))`,
 )
+
+// signInEnvelopePrefix matches leading error-wrapper prefixes that adapters
+// and CLIs prepend to stderr/stream diagnostics before the CLI's own message.
+var signInEnvelopePrefix = regexp.MustCompile(
+	`^(?:agent|stderr|stream errors|stream|error|fatal|warning|details|` +
+		`[a-z0-9._-]+\s+failed)\s*:\s*`,
+)
+
+// stripPartialOutput removes the "\npartial output: ..." section appended by
+// FormatDetailedCLIWaitError so partial review text discussing the user's code
+// is never classified as a provider sign-in or quota failure.
+func stripPartialOutput(msg string) string {
+	if idx := strings.Index(strings.ToLower(msg), "\npartial output:"); idx >= 0 {
+		return msg[:idx]
+	}
+	return msg
+}
 
 // signedOut maps a canonical agent name to the executable that reported the
 // failure, which is "" when it is unknown.
@@ -45,7 +64,30 @@ func Executable(a Agent) string {
 // IsSignInError reports whether an agent failure message says the agent CLI
 // is not signed in.
 func IsSignInError(msg string) bool {
-	return signInErrorPattern.MatchString(msg)
+	cleaned := strings.ToLower(typographicApostrophes.Replace(stripPartialOutput(msg)))
+	for line := range strings.SplitSeq(cleaned, "\n") {
+		if matchesSignInLine(line) {
+			return true
+		}
+		for _, marker := range []string{"stderr:", "stream errors:", "stream:"} {
+			if _, after, ok := strings.Cut(line, marker); ok && matchesSignInLine(after) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func matchesSignInLine(s string) bool {
+	s = strings.TrimSpace(s)
+	for {
+		loc := signInEnvelopePrefix.FindStringIndex(s)
+		if loc == nil {
+			break
+		}
+		s = strings.TrimSpace(s[loc[1]:])
+	}
+	return signInMessagePattern.MatchString(s)
 }
 
 // signInMessage is the message a person sees when name needs to sign in. It
@@ -151,17 +193,32 @@ func SetProbedSignOut(name, command string, missing bool) {
 	}
 }
 
-// ProbeSignIn checks supported agents without starting a review.
-func ProbeSignIn(ctx context.Context, a Agent) {
+// SignInProbeResult reports the outcome of running an agent CLI's own login
+// status check.
+type SignInProbeResult int
+
+const (
+	SignInProbeUnsupported SignInProbeResult = iota
+	SignInProbeSignedIn
+	SignInProbeSignedOut
+	SignInProbeInconclusive
+)
+
+// ProbeSignInStatus runs the agent CLI's own sign-in status command without
+// mutating global sign-in state.
+func ProbeSignInStatus(ctx context.Context, a Agent) SignInProbeResult {
+	if a == nil {
+		return SignInProbeUnsupported
+	}
 	p, ok := a.(interface {
 		signInProbe() ([]string, []string, bool)
 	})
 	if !ok {
-		return
+		return SignInProbeUnsupported
 	}
 	args, env, ok := p.signInProbe()
 	if !ok {
-		return
+		return SignInProbeUnsupported
 	}
 	ctx, cancel := context.WithTimeout(ctx, identityProbeTimeout)
 	defer cancel()
@@ -173,12 +230,24 @@ func ProbeSignIn(ctx context.Context, a Agent) {
 	cmd.Stdout, cmd.Stderr = output, output
 	err := cmd.Run()
 	if ctx.Err() != nil || output.truncated {
-		return
+		return SignInProbeInconclusive
 	}
 	var exitErr *exec.ExitError
 	if err == nil {
+		return SignInProbeSignedIn
+	}
+	if errors.As(err, &exitErr) && IsSignInError(string(output.Bytes())) {
+		return SignInProbeSignedOut
+	}
+	return SignInProbeInconclusive
+}
+
+// ProbeSignIn checks supported agents without starting a review.
+func ProbeSignIn(ctx context.Context, a Agent) {
+	switch ProbeSignInStatus(ctx, a) {
+	case SignInProbeSignedIn:
 		ClearSignInNeeded(a.Name())
-	} else if errors.As(err, &exitErr) && IsSignInError(string(output.Bytes())) {
+	case SignInProbeSignedOut:
 		SetProbedSignOut(a.Name(), Executable(a), true)
 	}
 }

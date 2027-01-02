@@ -2104,7 +2104,10 @@ func (db *DB) FailoverJobToTarget(ctx context.Context, jobID int64, workerID, ba
 	}
 	result, err := db.ExecContext(ctx, `
 		UPDATE review_jobs
-		SET agent = ?, budget_routing_locked = 1,
+		SET budget_original_agent = CASE WHEN COALESCE(budget_original_agent, '') = '' THEN agent ELSE budget_original_agent END,
+		    budget_original_backup_agent = CASE WHEN COALESCE(budget_original_agent, '') = '' THEN COALESCE(backup_agent, '') ELSE budget_original_backup_agent END,
+		    budget_original_backup_model = CASE WHEN COALESCE(budget_original_agent, '') = '' THEN COALESCE(backup_model, '') ELSE budget_original_backup_model END,
+		    agent = ?, budget_routing_locked = 1,
 		    model = ?,
 		    provider = CASE WHEN ? THEN ? ELSE provider END,
 		    panel_member_config_json = COALESCE(?, panel_member_config_json),

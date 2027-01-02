@@ -2886,12 +2886,27 @@ func TestResolveBackupModelSkipsMispairedACPInheritedDefault(t *testing.T) {
 	poolPaired := NewWorkerPool(nil, daemontest.NewStaticConfig(cfgPaired), 1, events.NewBroadcaster(), nil, nil)
 	assert.Equal("gemini-3.0-pro", poolPaired.ResolveBackupModel(job))
 
-	// Non-ACP backup: inherited default_backup_model keeps legacy behavior.
-	cfgLegacy := config.DefaultConfig()
-	cfgLegacy.ReviewBackupAgent = "claude"
-	cfgLegacy.DefaultBackupModel = "claude-sonnet"
-	poolLegacy := NewWorkerPool(nil, daemontest.NewStaticConfig(cfgLegacy), 1, events.NewBroadcaster(), nil, nil)
-	assert.Equal("claude-sonnet", poolLegacy.ResolveBackupModel(job))
+	// Non-ACP backup: unpaired default_backup_model is skipped so the backup
+	// runs with its own default instead of another agent's model.
+	cfgNative := config.DefaultConfig()
+	cfgNative.ReviewBackupAgent = "claude"
+	cfgNative.DefaultBackupModel = "claude-sonnet"
+	poolNative := NewWorkerPool(nil, daemontest.NewStaticConfig(cfgNative), 1, events.NewBroadcaster(), nil, nil)
+	assert.Empty(poolNative.ResolveBackupModel(job))
+
+	// Repo native backup agent (droid) must not inherit global
+	// default_backup_model paired with a different global default_backup_agent.
+	repoDroidPath := t.TempDir()
+	require.NoError(t, os.WriteFile(
+		filepath.Join(repoDroidPath, ".roborev.toml"),
+		[]byte("review_backup_agent = \"droid\"\n"),
+		0o644,
+	))
+	cfgDroid := config.DefaultConfig()
+	cfgDroid.DefaultBackupAgent = "codex"
+	cfgDroid.DefaultBackupModel = "gpt-5.4-mini"
+	poolDroid := NewWorkerPool(nil, daemontest.NewStaticConfig(cfgDroid), 1, events.NewBroadcaster(), nil, nil)
+	assert.Empty(poolDroid.ResolveBackupModel(&storage.ReviewJob{Agent: "claude-code", RepoPath: repoDroidPath}))
 
 	// Cross-file mispair: a repo-layer review_backup_agent selects the ACP
 	// agent while the only backup model is a global review_backup_model
@@ -3258,6 +3273,72 @@ func TestSignedOutAgentFailsWithSignInMessage(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, retries)
 	assert.True(t, agent.SignInNeeded("codex"))
+}
+
+func TestProjectOutputDoesNotTriggerSignInOrQuotaCooldown(t *testing.T) {
+	t.Run("sign-in phrase in project text retries normally", func(t *testing.T) {
+		t.Cleanup(func() { agent.ClearSignInNeeded("codex") })
+		tc := newWorkerTestContext(t, 1)
+		job := tc.createAndClaimJobWithAgent(t, "project-login-text", jobtest.TestWorkerID, "codex")
+		job.RepoPath = tc.TmpDir
+
+		tc.Pool.failOrRetryAgentExecutionContext(
+			t.Context(), jobtest.TestWorkerID, job, "codex", "codex",
+			errors.New("codex failed: exit status 1\nstderr: test_cart.go:42: cart shown when the user is not logged in"),
+		)
+
+		updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
+		assert.Equal(t, "codex", updated.Agent)
+		retries, err := tc.DB.GetJobRetryCount(job.ID)
+		require.NoError(t, err)
+		assert.Equal(t, 1, retries)
+		assert.False(t, agent.SignInNeeded("codex"))
+	})
+
+	t.Run("signed-in probe vetoes false sign-in classification", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("shell fixture")
+		}
+		t.Cleanup(func() { agent.ClearSignInNeeded("codex") })
+		t.Setenv("OPENAI_API_KEY", "")
+		dir := t.TempDir()
+		codexBin := filepath.Join(dir, "codex")
+		require.NoError(t, os.WriteFile(codexBin, []byte("#!/bin/sh\nif [ \"$*\" = \"login status\" ]; then echo 'Logged in using ChatGPT'; exit 0; fi\nexit 1\n"), 0o755))
+
+		tc := newWorkerTestContext(t, 1)
+		job := tc.createAndClaimJobWithAgent(t, "probe-veto", jobtest.TestWorkerID, "codex")
+		job.RepoPath = tc.TmpDir
+
+		tc.Pool.failOrRetryAgentRunContext(
+			t.Context(), jobtest.TestWorkerID, job, agent.NewCodexAgent(codexBin), "codex",
+			errors.New("codex failed: exit status 1\nstderr: Error: Not logged in"),
+		)
+
+		updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
+		assert.Equal(t, "codex", updated.Agent)
+		retries, err := tc.DB.GetJobRetryCount(job.ID)
+		require.NoError(t, err)
+		assert.Equal(t, 1, retries)
+		assert.False(t, agent.SignInNeeded("codex"))
+	})
+
+	t.Run("quota phrase in project test output does not cool down agent", func(t *testing.T) {
+		tc := newWorkerTestContext(t, 1)
+		job := tc.createAndClaimJobWithAgent(t, "project-quota-text", jobtest.TestWorkerID, "droid")
+		job.RepoPath = tc.TmpDir
+
+		tc.Pool.failOrRetryAgentExecutionContext(
+			t.Context(), jobtest.TestWorkerID, job, "droid", "droid",
+			errors.New("droid failed: exit status 1\nstderr: expected 'upload quota exceeded' banner"),
+		)
+
+		updated := tc.assertJobStatus(t, job.ID, storage.JobStatusQueued)
+		assert.Equal(t, "droid", updated.Agent)
+		retries, err := tc.DB.GetJobRetryCount(job.ID)
+		require.NoError(t, err)
+		assert.Equal(t, 1, retries)
+		assert.False(t, tc.Pool.isAgentCoolingDown("droid"))
+	})
 }
 
 func TestCodexMissingCredentialsFailsWithSignInMessage(t *testing.T) {

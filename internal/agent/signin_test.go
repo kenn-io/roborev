@@ -17,9 +17,13 @@ func TestIsSignInError(t *testing.T) {
 		"401 Unauthorized: Missing bearer or basic authentication":                  false,
 		"Please set an Auth method in your settings.json or specify GEMINI_API_KEY": true,
 		"mcp proxy returned HTTP 401 unauthorized for tool":                         false,
-		"exit status 41":                                    false,
-		"You've hit your weekly limit":                      false,
-		"Access denied: web search is not authorized here.": false,
+		"exit status 41":                                                     false,
+		"You've hit your weekly limit":                                       false,
+		"Access denied: web search is not authorized here.":                  false,
+		"cart shown when the user is not logged in":                          false,
+		"stderr: test_cart.go:42: cart shown when the user is not logged in": false,
+		"stderr: expected 'please sign in' banner":                           false,
+		"agent: claude-code failed\npartial output: Not logged in":           false,
 	} {
 		assert.Equal(t, want, IsSignInError(msg), msg)
 	}
@@ -124,4 +128,25 @@ exit 0
 `)
 	ProbeSignIn(t.Context(), NewGeminiAgent(agy))
 	assert.False(t, SignInNeeded("gemini"))
+
+	t.Cleanup(func() { ClearSignInNeeded("codex") })
+	t.Setenv("OPENAI_API_KEY", "")
+	codex := write("codex", `if [ "$*" != "login status" ]; then echo unrelated; exit 2; fi
+echo 'Not logged in'; exit 1
+`)
+	ProbeSignIn(t.Context(), NewCodexAgent(codex))
+	require.True(t, SignInNeeded("codex"))
+	assert.Contains(t, SignInMessage("codex"), "codex login")
+
+	write("codex", `if [ "$*" != "login status" ]; then echo unrelated; exit 2; fi
+echo 'Logged in using ChatGPT'; exit 0
+`)
+	ProbeSignIn(t.Context(), NewCodexAgent(codex))
+	assert.False(t, SignInNeeded("codex"))
+
+	// OPENAI_API_KEY disables `codex login status` probing because Codex can
+	// authenticate via API key without stored ChatGPT credentials.
+	t.Setenv("OPENAI_API_KEY", "sk-test")
+	write("codex", `echo 'Not logged in'; exit 1`)
+	assert.Equal(t, SignInProbeUnsupported, ProbeSignInStatus(t.Context(), NewCodexAgent(codex)))
 }

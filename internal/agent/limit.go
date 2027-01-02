@@ -62,11 +62,14 @@ func LimitClassificationFromError(err error) (LimitClassification, bool) {
 
 // limitRule is one substring → kind mapping. The Agents slice restricts
 // the rule to specific canonical agent names; "*" applies to any agent.
+// Structured marks generic phrases that must appear at an error/status/JSON
+// boundary rather than embedded inside arbitrary quoted project text.
 type limitRule struct {
-	Agents    []string // canonical agent names; "*" = any
-	Substring string   // case-insensitive substring match on the error message
-	Kind      LimitKind
-	SignIn    bool // the matched failure is a missing login
+	Agents     []string // canonical agent names; "*" = any
+	Substring  string   // case-insensitive substring match on the error message
+	Kind       LimitKind
+	SignIn     bool // the matched failure is a missing login
+	Structured bool // require error/status/provider boundary before phrase
 }
 
 // defaultLimitRules is the production rule table. The nine quota
@@ -87,15 +90,15 @@ var defaultLimitRules = []limitRule{
 	// precedes the quota rules so stderr text cannot reclassify it. A retry
 	// starts a new session that can spend up to the cap again.
 	{Agents: []string{"omp"}, Substring: ompCostCapStopped, Kind: LimitKindPermanent},
-	{Agents: []string{"*"}, Substring: "resource exhausted", Kind: LimitKindQuota},
-	{Agents: []string{"*"}, Substring: "quota exceeded", Kind: LimitKindQuota},
-	{Agents: []string{"*"}, Substring: "quota_exceeded", Kind: LimitKindQuota},
-	{Agents: []string{"*"}, Substring: "quota exhausted", Kind: LimitKindQuota},
-	{Agents: []string{"*"}, Substring: "quota_exhausted", Kind: LimitKindQuota},
-	{Agents: []string{"*"}, Substring: "insufficient_quota", Kind: LimitKindQuota},
+	{Agents: []string{"*"}, Substring: "resource exhausted", Kind: LimitKindQuota, Structured: true},
+	{Agents: []string{"*"}, Substring: "quota exceeded", Kind: LimitKindQuota, Structured: true},
+	{Agents: []string{"*"}, Substring: "quota_exceeded", Kind: LimitKindQuota, Structured: true},
+	{Agents: []string{"*"}, Substring: "quota exhausted", Kind: LimitKindQuota, Structured: true},
+	{Agents: []string{"*"}, Substring: "quota_exhausted", Kind: LimitKindQuota, Structured: true},
+	{Agents: []string{"*"}, Substring: "insufficient_quota", Kind: LimitKindQuota, Structured: true},
 	{Agents: []string{"*"}, Substring: "exhausted your capacity", Kind: LimitKindQuota},
-	{Agents: []string{"*"}, Substring: "capacity exhausted", Kind: LimitKindQuota},
-	{Agents: []string{"*"}, Substring: "capacity_exhausted", Kind: LimitKindQuota},
+	{Agents: []string{"*"}, Substring: "capacity exhausted", Kind: LimitKindQuota, Structured: true},
+	{Agents: []string{"*"}, Substring: "capacity_exhausted", Kind: LimitKindQuota, Structured: true},
 	// Agent-specific rules precede the generic "*" rules so the more
 	// specific intent wins under first-match-wins (classifyLimitWithRules).
 	// Codex ChatGPT-account usage cap — a quota skip, not a hard failure.
@@ -148,12 +151,16 @@ func classifyLimitWithRules(agent, errMsg string, rules []limitRule) LimitClassi
 	if errMsg == "" {
 		return LimitClassification{Kind: LimitKindNone, Agent: agent, Message: errMsg}
 	}
-	lower := strings.ToLower(typographicApostrophes.Replace(errMsg))
+	lower := strings.ToLower(typographicApostrophes.Replace(stripPartialOutput(errMsg)))
 	for _, r := range rules {
 		if !limitRuleAppliesToAgent(r, agent) {
 			continue
 		}
-		if !strings.Contains(lower, r.Substring) {
+		if r.Structured {
+			if !matchesStructuredQuotaPhrase(lower, r.Substring) {
+				continue
+			}
+		} else if !strings.Contains(lower, r.Substring) {
 			continue
 		}
 		return LimitClassification{
@@ -166,6 +173,104 @@ func classifyLimitWithRules(agent, errMsg string, rules []limitRule) LimitClassi
 		}
 	}
 	return LimitClassification{Kind: LimitKindNone, Agent: agent, Message: errMsg}
+}
+
+var quotaQualifiers = map[string]struct{}{
+	"agent": {}, "provider": {}, "api": {}, "model": {}, "account": {},
+	"billing": {}, "token": {}, "request": {}, "rate": {}, "usage": {},
+	"daily": {}, "monthly": {}, "your": {}, "402": {}, "403": {}, "429": {},
+	"codex": {}, "claude": {}, "claude-code": {}, "gemini": {}, "droid": {},
+	"openai": {}, "anthropic": {}, "google": {}, "bedrock": {}, "vertex": {},
+	"copilot": {}, "cursor": {}, "opencode": {}, "pi": {}, "omp": {},
+	"grok": {}, "test": {},
+}
+
+func matchesStructuredQuotaPhrase(lower, phrase string) bool {
+	for line := range strings.SplitSeq(lower, "\n") {
+		search := line
+		offset := 0
+		for {
+			idx := strings.Index(search, phrase)
+			if idx < 0 {
+				break
+			}
+			absIdx := offset + idx
+			endIdx := absIdx + len(phrase)
+			if isPhraseWordBoundary(line, absIdx, endIdx) &&
+				hasStructuredQuotaPrefix(line[:absIdx]) {
+				return true
+			}
+			offset = absIdx + len(phrase)
+			search = line[offset:]
+		}
+	}
+	return false
+}
+
+func isPhraseWordBoundary(line string, start, end int) bool {
+	isWord := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
+	}
+	if start > 0 && isWord(line[start-1]) {
+		return false
+	}
+	if end < len(line) && isWord(line[end]) {
+		return false
+	}
+	return true
+}
+
+func hasStructuredQuotaPrefix(prefix string) bool {
+	trimmed := strings.TrimRight(prefix, " \t")
+	if trimmed == "" {
+		return true
+	}
+	last := trimmed[len(trimmed)-1]
+	switch last {
+	case ':', ',', ';', '-', '(', '[', '=':
+		return true
+	case '"':
+		// JSON string value, e.g. `"message": "quota exceeded"` or `"code":"insufficient_quota"`.
+		beforeQuote := strings.TrimRight(trimmed[:len(trimmed)-1], " \t")
+		return strings.HasSuffix(beforeQuote, ":")
+	}
+	if strings.HasSuffix(trimmed, "·") {
+		return true
+	}
+	// Allow up to two provider/agent qualifier words (e.g. "agent test quota
+	// exhausted", "HTTP 429 quota exceeded") only when they start the clause.
+	rest := trimmed
+	matchedWord := false
+	for range 2 {
+		wordStart := len(rest)
+		for wordStart > 0 {
+			b := rest[wordStart-1]
+			if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' {
+				wordStart--
+			} else {
+				break
+			}
+		}
+		word := rest[wordStart:]
+		if _, ok := quotaQualifiers[word]; !ok {
+			if word != "http" && word != "status" {
+				break
+			}
+		}
+		matchedWord = true
+		rest = strings.TrimRight(rest[:wordStart], " \t")
+		if rest == "" {
+			return true
+		}
+		c := rest[len(rest)-1]
+		if c == ':' || c == ',' || c == ';' || c == '-' || c == '(' || c == '[' || c == '=' {
+			return true
+		}
+		if c == '"' && strings.HasSuffix(strings.TrimRight(rest[:len(rest)-1], " \t"), ":") {
+			return true
+		}
+	}
+	return matchedWord && rest == ""
 }
 
 func limitRuleAppliesToAgent(r limitRule, agent string) bool {

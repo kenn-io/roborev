@@ -606,13 +606,9 @@ func TestModelForSelectedAgentACPBackupPairing(t *testing.T) {
 			note:          "workflow-scoped backup_model pairs with the resolved backup agent",
 		},
 		{
-			// Scope guard: a non-ACP backup agent keeps legacy behavior — the
-			// inherited default_backup_model still applies even though no
-			// default_backup_agent pairs with it. Any incompatibility
-			// surfaces at the agent layer as a visible error (e.g. gemini
-			// via agy rejects explicit models loudly), never as ACP's
-			// silent failover break.
-			name: "non-acp backup, inherited default_backup_model -> honored (legacy)",
+			// Global default_backup_model pairs with default_backup_agent only,
+			// for native backup agents as well as ACP agents.
+			name: "non-acp backup, inherited default_backup_model -> agent default",
 			cfg: &config.Config{
 				DefaultAgent:       "codex",
 				ReviewAgent:        "gemini",
@@ -622,8 +618,42 @@ func TestModelForSelectedAgentACPBackupPairing(t *testing.T) {
 			},
 			workflow:      "review",
 			selectedAgent: "claude-code",
-			want:          "claude-sonnet",
-			note:          "non-ACP backup agents are unaffected by the guard",
+			want:          "",
+			note:          "unpaired default_backup_model must not be handed to a workflow backup agent",
+		},
+		{
+			// Repo backup agent override (e.g. droid) must not inherit a global
+			// default_backup_model paired with a different default_backup_agent.
+			name: "repo droid backup agent, global default_backup_agent and model -> agent default",
+			repoCfg: &config.RepoConfig{
+				ReviewBackupAgent: "droid",
+			},
+			cfg: &config.Config{
+				DefaultAgent:       "codex",
+				DefaultBackupAgent: "claude",
+				DefaultBackupModel: "claude-sonnet",
+			},
+			workflow:      "review",
+			selectedAgent: "droid",
+			want:          "",
+			note:          "repo review_backup_agent must not receive global default_backup_model",
+		},
+		{
+			// Intra-repo mismatch: repo generic backup_model pairs with repo
+			// backup_agent, not a workflow-specific repo review_backup_agent.
+			name: "repo droid review_backup_agent, repo generic backup_agent and model -> agent default",
+			repoCfg: &config.RepoConfig{
+				BackupAgent:       "codex",
+				BackupModel:       "gpt-5.4-mini",
+				ReviewBackupAgent: "droid",
+			},
+			cfg: &config.Config{
+				DefaultAgent: "codex",
+			},
+			workflow:      "review",
+			selectedAgent: "droid",
+			want:          "",
+			note:          "repo review_backup_agent must not inherit repo generic backup_model paired with another agent",
 		},
 		{
 			// Cross-file mispair: a repo-layer review_backup_agent selects
@@ -704,10 +734,9 @@ func TestModelForSelectedAgentACPBackupPairing(t *testing.T) {
 			note:          "same-file repo pair applies",
 		},
 		{
-			// Scope guard for the cross-file case: a non-ACP repo backup
-			// agent still receives the global workflow model (legacy
-			// behavior).
-			name: "repo non-acp backup agent, global review_backup_model -> honored (legacy)",
+			// Cross-file mispair applies to native backup agents too: a repo
+			// backup agent must not capture a global review_backup_model.
+			name: "repo non-acp backup agent, global review_backup_model -> agent default",
 			repoCfg: &config.RepoConfig{
 				ReviewBackupAgent: "claude",
 			},
@@ -719,8 +748,8 @@ func TestModelForSelectedAgentACPBackupPairing(t *testing.T) {
 			},
 			workflow:      "review",
 			selectedAgent: "claude-code",
-			want:          "gpt-5.4",
-			note:          "non-ACP backup agents are unaffected by the layer rule",
+			want:          "",
+			note:          "repo native backup agent must not capture a global workflow backup model",
 		},
 	}
 
