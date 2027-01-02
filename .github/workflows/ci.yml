@@ -73,6 +73,7 @@ jobs:
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
               - 'docs/screenshots/prepare-demo-db.sh'
+              - 'scripts/api-check.sh'
               - 'scripts/ci-test-fast.sh'
               - '.custom-gcl.yml'
               - '.golangci.yml'
@@ -135,6 +136,7 @@ jobs:
               - 'internal/daemon/browser_*.go'
               - 'internal/daemon/browser/**'
               - 'pkg/client/openapi.yaml'
+              - 'scripts/api-check.sh'
               - 'Makefile'
               - '.github/workflows/ci.yml'
             release-commands:
