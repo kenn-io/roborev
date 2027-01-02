@@ -360,7 +360,16 @@ jobs:
           ARCHIVE="roborev_${ROBOREV_VERSION}_linux_amd64.tar.gz"
           curl -sfLO "https://github.com/kenn-io/roborev/releases/download/v${ROBOREV_VERSION}/${ARCHIVE}"
           curl -sfLO "https://github.com/kenn-io/roborev/releases/download/v${ROBOREV_VERSION}/SHA256SUMS"
-          grep -F "  ${ARCHIVE}" SHA256SUMS > verify.txt
+          awk -v f="${ARCHIVE}" '
+            { sub(/\r$/, ""); name = $2; sub(/^\*/, "", name); sub(/^\.\//, "", name) }
+            NF == 2 && name == f { print; n++ }
+            END {
+              if (n != 1) {
+                printf "Error: expected 1 checksum entry for %s, found %d\n", f, n > "/dev/stderr"
+                exit 1
+              }
+            }
+          ' SHA256SUMS > verify.txt
           sha256sum --check verify.txt
           mkdir -p "$HOME/.local/bin"
           tar xzf "${ARCHIVE}" -C "$HOME/.local/bin" roborev

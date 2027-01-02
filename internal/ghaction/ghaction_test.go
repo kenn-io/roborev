@@ -1,15 +1,21 @@
 package ghaction
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
+
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 func TestValidate(t *testing.T) {
@@ -110,8 +116,6 @@ func TestGenerate(t *testing.T) {
 				"--pr",
 				"OPENAI_API_KEY",
 				"actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd",
-				"sha256sum --check",
-				"grep -F \"  ${ARCHIVE}\" SHA256SUMS > verify.txt",
 				"set -euo pipefail",
 				"@openai/codex@latest",
 				"Pin agent CLI versions",
@@ -357,6 +361,154 @@ printf '%s' "$CURL_URL"
 			called, err := os.ReadFile(args)
 			require.NoError(t, err)
 			assert.Equal(t, "https://github.com/kenn-io/roborev/releases/latest\n", string(called))
+		})
+	}
+}
+
+func TestGenerate_InstallStepVerifiesExactArchiveChecksum(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("generated workflow runs on ubuntu-latest")
+	}
+	for _, tool := range []string{"bash", "awk", "sha256sum", "tar"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not found", tool)
+		}
+	}
+
+	const version = "0.80.0"
+	const archiveName = "roborev_" + version + "_linux_amd64.tar.gz"
+
+	out, err := Generate(WorkflowConfig{
+		Agents:         []string{"codex"},
+		RoborevVersion: version,
+	})
+	require.NoError(t, err)
+
+	var workflow struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				Name string `yaml:"name"`
+				Run  string `yaml:"run"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	require.NoError(t, yaml.Unmarshal([]byte(out), &workflow))
+
+	var installScript string
+	for _, step := range workflow.Jobs["review"].Steps {
+		if step.Name == "Install roborev" {
+			installScript = step.Run
+			break
+		}
+	}
+	require.NotEmpty(t, installScript, "Install roborev step not found")
+
+	archiveBytes := testutil.CreateTarGzip(t, []testutil.ArchiveEntry{
+		{
+			Name:    "roborev",
+			Mode:    0o755,
+			Content: "#!/bin/sh\necho \"roborev " + version + "\"\n",
+		},
+	})
+	sum := sha256.Sum256(archiveBytes)
+	archiveHash := hex.EncodeToString(sum[:])
+	otherHash := strings.Repeat("a", 64)
+
+	tests := []struct {
+		name       string
+		sha256sums string
+		wantErr    string
+	}{
+		{
+			name: "ignores provenance and sbom entries sharing archive prefix",
+			sha256sums: strings.Join([]string{
+				fmt.Sprintf("%s  %s", archiveHash, archiveName),
+				fmt.Sprintf("%s  %s.intoto.jsonl", otherHash, archiveName),
+				fmt.Sprintf("%s  %s.provenance.json", otherHash, archiveName),
+				fmt.Sprintf("%s  %s.spdx.json", otherHash, archiveName),
+			}, "\n") + "\n",
+		},
+		{
+			name: "accepts binary asterisk, dot-slash prefix, and CRLF",
+			sha256sums: strings.Join([]string{
+				fmt.Sprintf("%s *./%s", archiveHash, archiveName),
+				fmt.Sprintf("%s  %s.spdx.json", otherHash, archiveName),
+			}, "\r\n") + "\r\n",
+		},
+		{
+			name:       "fails when archive checksum mismatches",
+			sha256sums: fmt.Sprintf("%s  %s\n", otherHash, archiveName),
+			wantErr:    "FAILED",
+		},
+		{
+			name: "fails when only sidecar files match archive prefix",
+			sha256sums: strings.Join([]string{
+				fmt.Sprintf("%s  %s.intoto.jsonl", archiveHash, archiveName),
+				fmt.Sprintf("%s  %s.provenance.json", archiveHash, archiveName),
+				fmt.Sprintf("%s  %s.spdx.json", archiveHash, archiveName),
+			}, "\n") + "\n",
+			wantErr: "expected 1 checksum entry for " + archiveName + ", found 0",
+		},
+		{
+			name: "fails when SHA256SUMS has duplicate archive entries",
+			sha256sums: strings.Join([]string{
+				fmt.Sprintf("%s  %s", archiveHash, archiveName),
+				fmt.Sprintf("%s  %s", archiveHash, archiveName),
+			}, "\n") + "\n",
+			wantErr: "expected 1 checksum entry for " + archiveName + ", found 2",
+		},
+	}
+
+	fakeCurl := `curl() {
+local url=""
+for arg in "$@"; do
+  case "$arg" in
+    https://*) url="$arg" ;;
+  esac
+done
+case "$url" in
+  */SHA256SUMS) cp "$FIXTURE_DIR/SHA256SUMS" SHA256SUMS ;;
+  */"$ARCHIVE") cp "$FIXTURE_DIR/$ARCHIVE" "$ARCHIVE" ;;
+  *) echo "unexpected curl url: $url" >&2; return 1 ;;
+esac
+}
+`
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			workDir := t.TempDir()
+			fixtureDir := t.TempDir()
+			homeDir := t.TempDir()
+			ghPathFile := filepath.Join(t.TempDir(), "github_path")
+			require.NoError(t, os.WriteFile(filepath.Join(fixtureDir, archiveName), archiveBytes, 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(fixtureDir, "SHA256SUMS"), []byte(tt.sha256sums), 0o600))
+
+			cmd := exec.CommandContext(t.Context(), "bash", "-c", fakeCurl+installScript)
+			cmd.Dir = workDir
+			cmd.Env = append(os.Environ(),
+				"HOME="+homeDir,
+				"GITHUB_PATH="+ghPathFile,
+				"FIXTURE_DIR="+fixtureDir,
+			)
+			got, err := cmd.CombinedOutput()
+			if tt.wantErr != "" {
+				require.Error(t, err, "expected failure, output: %s", got)
+				assert.Contains(t, string(got), tt.wantErr)
+				_, statErr := os.Stat(filepath.Join(homeDir, ".local", "bin", "roborev"))
+				assert.ErrorIs(t, statErr, os.ErrNotExist, "roborev should not be installed on checksum failure")
+				return
+			}
+
+			require.NoError(t, err, "install step failed: %s", got)
+			assert.Contains(t, string(got), archiveName+": OK")
+			assert.Contains(t, string(got), "roborev "+version)
+			ghPath, err := os.ReadFile(ghPathFile)
+			require.NoError(t, err)
+			assert.Equal(t, filepath.Join(homeDir, ".local", "bin")+"\n", string(ghPath))
+			for _, leftover := range []string{archiveName, "SHA256SUMS", "verify.txt"} {
+				_, statErr := os.Stat(filepath.Join(workDir, leftover))
+				assert.ErrorIs(t, statErr, os.ErrNotExist, "%s should be cleaned up", leftover)
+			}
 		})
 	}
 }
