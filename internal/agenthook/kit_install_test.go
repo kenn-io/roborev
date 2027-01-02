@@ -15,7 +15,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	kitagenthook "go.kenn.io/kit/agenthook"
+	"go.kenn.io/kit/agentmcp"
 
+	"go.kenn.io/roborev/internal/mcpconfig"
+	"go.kenn.io/roborev/internal/skills"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -32,6 +35,9 @@ func TestKitInstallOptionsUseProfileSpecificRunArguments(t *testing.T) {
 			}, opts.Arguments)
 			assert.Equal(t, agentHookMarker, opts.Marker)
 			count := 3
+			assert.Contains(t, opts.Hooks, kitagenthook.Hook{Event: kitagenthook.EventPreToolUse, Matcher: kitagenthook.ToolBash, Timeout: 10 * time.Second, StatusMessage: "roborev before command"})
+			assert.Contains(t, opts.Hooks, kitagenthook.Hook{Event: kitagenthook.EventPostToolUse, Matcher: kitagenthook.ToolBash, Timeout: 10 * time.Second, StatusMessage: "roborev after command"})
+			assert.Contains(t, opts.Hooks, kitagenthook.Hook{Event: kitagenthook.EventStop, Timeout: StopHookTimeout, StatusMessage: "roborev review check"})
 			if slices.Contains(profile.SupportedEvents, kitagenthook.EventPostToolUseFailure) {
 				count = 4
 				assert.Contains(t, opts.Hooks, kitagenthook.Hook{Event: kitagenthook.EventPostToolUseFailure, Matcher: kitagenthook.ToolBash, Timeout: 10 * time.Second})
@@ -462,4 +468,237 @@ func TestRunInstallOmpExplicitConfigIgnoresInvalidProfile(t *testing.T) {
 	}, &bytes.Buffer{}))
 
 	assert.FileExists(t, filepath.Join(root, "mcp.json"))
+}
+
+func TestRunInstallHermesMCPPreservesCommentsAndSidecar(t *testing.T) {
+	assert := assert.New(t)
+	root := t.TempDir()
+	path := filepath.Join(root, "config.yaml")
+	original := `# hermes config note
+zeta: keep-first # ordering note
+alpha: keep-second
+mcp_servers:
+  # keep other server
+  other:
+    command: other
+`
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+
+	opts := InstallOptions{
+		Agent:      "hermes",
+		ConfigPath: path,
+		Executable: "/opt/bin/roborev",
+		MCP:        true,
+		DryRun:     true,
+	}
+	var preview bytes.Buffer
+	require.NoError(t, RunInstall(opts, &preview))
+	gotAfterDryRun, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(original, string(gotAfterDryRun))
+
+	opts.DryRun = false
+	require.NoError(t, RunInstall(opts, &bytes.Buffer{}))
+	installed, err := os.ReadFile(path)
+	require.NoError(t, err)
+	text := string(installed)
+	assert.Contains(preview.String(), text)
+	for _, comment := range []string{"# hermes config note", "# ordering note", "# keep other server"} {
+		assert.Contains(text, comment)
+	}
+	assert.Less(strings.Index(text, "zeta: keep-first"), strings.Index(text, "alpha: keep-second"))
+	assert.Contains(text, "pre_tool_call:")
+	assert.Contains(text, "roborev:")
+	assert.FileExists(filepath.Join(root, ".config.yaml.agenthook"))
+	assert.FileExists(filepath.Join(root, ".config.yaml.agentmcp"))
+
+	// A later mcpconfig.Install recognizes the .agentmcp sidecar and preserves comments and hooks.
+	updated, err := mcpconfig.Install(mcpconfig.Options{
+		Agent:      skills.AgentHermes,
+		ConfigPath: path,
+		Transport:  "http",
+		URL:        "http://127.0.0.1:7373/mcp",
+	})
+	require.NoError(t, err)
+	assert.True(updated.Changed)
+	afterUpdate, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(string(afterUpdate), "# hermes config note")
+	assert.Contains(string(afterUpdate), "pre_tool_call:")
+	assert.Contains(string(afterUpdate), "http://127.0.0.1:7373/mcp")
+}
+
+func TestRunInstallHermesMCPRejectsForeignServerBeforeWriting(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "config.yaml")
+	original := "# user note\nmcp_servers:\n  roborev:\n    command: custom-wrapper\n"
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+
+	err := RunInstall(InstallOptions{
+		Agent:      "hermes",
+		ConfigPath: path,
+		Executable: "/opt/bin/roborev",
+		MCP:        true,
+	}, &bytes.Buffer{})
+	require.ErrorIs(t, err, agentmcp.ErrForeignServer)
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, original, string(got))
+	assert.NoFileExists(t, filepath.Join(root, "skills", "roborev-fix", "SKILL.md"))
+}
+
+func TestRunInstallSharedClaudeDryRunKeepsCustomEnv(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", home)
+	path := filepath.Join(home, ".claude.json")
+
+	_, err := mcpconfig.Install(mcpconfig.Options{Agent: skills.AgentClaude, ConfigPath: path, Executable: "/old/bin/roborev"})
+	require.NoError(t, err)
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var doc map[string]any
+	require.NoError(t, json.Unmarshal(raw, &doc))
+	doc["mcpServers"].(map[string]any)["roborev"].(map[string]any)["env"] = map[string]any{"FOO": "bar"}
+	updated, err := json.Marshal(doc)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, updated, 0o600))
+
+	opts := InstallOptions{
+		Agent:      "claude",
+		ConfigPath: path,
+		Executable: "/new/bin/roborev",
+		MCP:        true,
+		DryRun:     true,
+	}
+	var preview bytes.Buffer
+	require.NoError(t, RunInstall(opts, &preview))
+	assert.Contains(t, preview.String(), `"FOO": "bar"`)
+
+	opts.DryRun = false
+	require.NoError(t, RunInstall(opts, &bytes.Buffer{}))
+	installed, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(installed), `"FOO": "bar"`)
+	assert.Contains(t, preview.String(), string(installed))
+}
+
+func TestCodexHooksWriteAndPreserveStatusMessage(t *testing.T) {
+	assert := assert.New(t)
+	root := t.TempDir()
+	codexPath := filepath.Join(root, "hooks.json")
+	opts := InstallOptions{
+		Agent:      "codex",
+		ConfigPath: codexPath,
+		Executable: "/opt/bin/roborev",
+		Timeout:    10 * time.Second,
+	}
+	require.NoError(t, RunInstall(opts, &bytes.Buffer{}))
+
+	readStatusMessages := func(path string) map[string]string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		var cfg struct {
+			Hooks map[string][]struct {
+				Hooks []struct {
+					StatusMessage string `json:"statusMessage"`
+				} `json:"hooks"`
+			} `json:"hooks"`
+		}
+		require.NoError(t, json.Unmarshal(data, &cfg))
+		got := make(map[string]string, len(cfg.Hooks))
+		for event, groups := range cfg.Hooks {
+			require.Len(t, groups, 1)
+			require.Len(t, groups[0].Hooks, 1)
+			got[event] = groups[0].Hooks[0].StatusMessage
+		}
+		return got
+	}
+
+	assert.Equal(map[string]string{
+		"PreToolUse":  "roborev before command",
+		"PostToolUse": "roborev after command",
+		"Stop":        "roborev review check",
+	}, readStatusMessages(codexPath))
+
+	// Non-Codex profiles must not emit statusMessage.
+	claudePath := filepath.Join(t.TempDir(), "settings.json")
+	require.NoError(t, RunInstall(InstallOptions{
+		Agent:      "claude",
+		ConfigPath: claudePath,
+		Executable: "/opt/bin/roborev",
+		Timeout:    10 * time.Second,
+	}, &bytes.Buffer{}))
+	claudeData, err := os.ReadFile(claudePath)
+	require.NoError(t, err)
+	assert.NotContains(string(claudeData), "statusMessage")
+
+	// Customize statusMessage on every Codex hook and verify reinstall preserves them.
+	data, err := os.ReadFile(codexPath)
+	require.NoError(t, err)
+	customized := strings.NewReplacer(
+		"roborev before command", "custom pre",
+		"roborev after command", "custom post",
+		"roborev review check", "custom stop",
+	).Replace(string(data))
+	require.NoError(t, os.WriteFile(codexPath, []byte(customized), 0o600))
+
+	require.NoError(t, RunInstall(opts, &bytes.Buffer{}))
+	assert.Equal(map[string]string{
+		"PreToolUse":  "custom pre",
+		"PostToolUse": "custom post",
+		"Stop":        "custom stop",
+	}, readStatusMessages(codexPath))
+
+	// Updating another setting (adding --mcp) still keeps the user's custom labels.
+	opts.MCP = true
+	require.NoError(t, RunInstall(opts, &bytes.Buffer{}))
+	assert.Equal(map[string]string{
+		"PreToolUse":  "custom pre",
+		"PostToolUse": "custom post",
+		"Stop":        "custom stop",
+	}, readStatusMessages(codexPath))
+
+	// Legacy unnamed hooks stay untouched when nothing else changed so Codex does not ask to re-trust.
+	legacyPath := filepath.Join(t.TempDir(), "hooks.json")
+	legacyOpts := InstallOptions{
+		Agent:      "codex",
+		ConfigPath: legacyPath,
+		Executable: "/opt/bin/roborev",
+		Timeout:    10 * time.Second,
+	}
+	require.NoError(t, RunInstall(legacyOpts, &bytes.Buffer{}))
+	rawLegacy, err := os.ReadFile(legacyPath)
+	require.NoError(t, err)
+	var doc map[string]any
+	require.NoError(t, json.Unmarshal(rawLegacy, &doc))
+	for _, groups := range doc["hooks"].(map[string]any) {
+		for _, g := range groups.([]any) {
+			for _, h := range g.(map[string]any)["hooks"].([]any) {
+				delete(h.(map[string]any), "statusMessage")
+			}
+		}
+	}
+	unnamed, err := json.Marshal(doc)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(legacyPath, unnamed, 0o600))
+
+	require.NoError(t, RunInstall(legacyOpts, &bytes.Buffer{}))
+	assert.Equal(map[string]string{
+		"PreToolUse":  "",
+		"PostToolUse": "",
+		"Stop":        "",
+	}, readStatusMessages(legacyPath))
+
+	// Once a hook actually changes (adding --mcp changes all three commands),
+	// unnamed hooks receive the default statusMessage labels.
+	legacyOpts.MCP = true
+	require.NoError(t, RunInstall(legacyOpts, &bytes.Buffer{}))
+	assert.Equal(map[string]string{
+		"PreToolUse":  "roborev before command",
+		"PostToolUse": "roborev after command",
+		"Stop":        "roborev review check",
+	}, readStatusMessages(legacyPath))
 }

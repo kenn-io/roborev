@@ -417,6 +417,14 @@ compares hooks with the expected install settings. Pass `--mcp`, `--timeout`,
 start its app-server and update its own state. Roborev never grants trust during
 a check. Review untrusted or modified hooks with `/hooks` in Codex.
 
+New or updated Codex hooks include `statusMessage` labels
+(`roborev before command`, `roborev after command`, and `roborev review check`)
+so `/hooks` shows descriptive names. Custom labels you set in `hooks.json` are
+accepted by `check` and preserved on reinstall. Existing unnamed hooks from
+earlier releases are left untouched until another hook setting changes (or you
+run `roborev agent hook uninstall --agent codex` and install again), so Codex
+does not prompt for a new trust review.
+
 `ok` means the available readiness checks passed. Other profiles report
 `registered` when roborev finds its registration, without verifying that the
 agent loads or trusts it. Check exits nonzero for any other state, including

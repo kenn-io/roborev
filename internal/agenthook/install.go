@@ -184,6 +184,8 @@ func runInstall(agent kitagenthook.Agent, opts InstallOptions, stdout io.Writer)
 		return kitagenthook.Result{}, err
 	}
 	shared := false
+	kitSharedMCP := false
+	var mcpOpts mcpconfig.Options
 	if opts.MCP {
 		dir := ""
 		if opts.ConfigPath != "" && agent != kitagenthook.AgentClaude {
@@ -197,7 +199,7 @@ func runInstall(agent kitagenthook.Agent, opts InstallOptions, stdout io.Writer)
 			}
 			executable = fields[0] // planNativeHooks has validated the command.
 		}
-		mcpOpts := mcpconfig.Options{
+		mcpOpts = mcpconfig.Options{
 			Agent: skills.Agent(agent), ConfigDir: dir, Executable: executable,
 			Transport: opts.MCPTransport, URL: opts.MCPURL, Server: opts.RoborevServerAddr, DryRun: true,
 		}
@@ -212,8 +214,27 @@ func runInstall(agent kitagenthook.Agent, opts InstallOptions, stdout io.Writer)
 			return kitagenthook.Result{}, err
 		}
 		shared = filepath.Clean(path) == filepath.Clean(planned.ConfigPath)
+		kitSharedMCP = shared && mcpconfig.UsesKit(skills.Agent(agent))
 		var mcpResult mcpconfig.Result
-		if shared {
+		if kitSharedMCP {
+			// Validate ownership against the real config and .agentmcp sidecar
+			// before writing skills or hooks.
+			mcpOpts.ConfigPath = path
+			mcpResult, err = mcpconfig.Install(mcpOpts)
+			if err != nil {
+				return kitagenthook.Result{}, err
+			}
+			if opts.DryRun && planned.Changed {
+				data, changed, err := mcpconfig.PlanOnBytes(planned.Data, mcpOpts)
+				if err != nil {
+					return kitagenthook.Result{}, err
+				}
+				mcpResult.Data = data
+				mcpResult.Changed = mcpResult.Changed || changed
+			}
+			planned.Changed = planned.Changed || mcpResult.Changed
+			mcpResult.Changed = planned.Changed
+		} else if shared {
 			// Kit owns hook parsing and returns bytes. Merge that result once,
 			// without re-reading or planning the existing MCP configuration.
 			data, err := mcpconfig.Merge(planned.Data, mcpOpts)
@@ -265,6 +286,15 @@ func runInstall(agent kitagenthook.Agent, opts InstallOptions, stdout io.Writer)
 		}
 		if result, err := kitagenthook.Install(agent, kitOpts); err != nil {
 			return planned, hookOwnershipError(result, err)
+		}
+		if kitSharedMCP {
+			// Commit Kit-managed MCP into the shared config so comments and
+			// the .agentmcp ownership sidecar stay intact alongside hooks.
+			mcpOpts.DryRun = false
+			if _, err := mcpconfig.Install(mcpOpts); err != nil {
+				return planned, err
+			}
+			return planned, nil
 		}
 		if !shared {
 			return planned, nil
@@ -372,9 +402,9 @@ func kitInstallOptions(agent kitagenthook.Agent, opts InstallOptions) kitagentho
 		Command:        command,
 		Marker:         agentHookMarker,
 		Hooks: []kitagenthook.Hook{
-			{Event: kitagenthook.EventPreToolUse, Matcher: kitagenthook.ToolBash, Timeout: opts.Timeout},
-			{Event: kitagenthook.EventPostToolUse, Matcher: kitagenthook.ToolBash, Timeout: opts.Timeout},
-			{Event: kitagenthook.EventStop, Timeout: max(opts.Timeout, StopHookTimeout)},
+			{Event: kitagenthook.EventPreToolUse, Matcher: kitagenthook.ToolBash, Timeout: opts.Timeout, StatusMessage: "roborev before command"},
+			{Event: kitagenthook.EventPostToolUse, Matcher: kitagenthook.ToolBash, Timeout: opts.Timeout, StatusMessage: "roborev after command"},
+			{Event: kitagenthook.EventStop, Timeout: max(opts.Timeout, StopHookTimeout), StatusMessage: "roborev review check"},
 		},
 	}
 	if profile, ok := kitagenthook.LookupProfile(agent); ok && slices.Contains(profile.SupportedEvents, kitagenthook.EventPostToolUseFailure) {

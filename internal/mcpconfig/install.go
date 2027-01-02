@@ -38,6 +38,12 @@ type Result struct {
 	Changed bool
 }
 
+// UsesKit reports whether agent delegates MCP installation and ownership
+// tracking to Kit's agentmcp package.
+func UsesKit(agent skills.Agent) bool {
+	return agent == skills.AgentClaude || agent == skills.AgentCodex || agent == skills.AgentHermes
+}
+
 // Install merges one server entry. An explicit URL selects the existing daemon's
 // HTTP endpoint; stdio runs the installed binary and uses its daemon discovery.
 func Install(opts Options) (Result, error) {
@@ -48,7 +54,7 @@ func Install(opts Options) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	if opts.Agent == skills.AgentClaude || opts.Agent == skills.AgentCodex {
+	if UsesKit(opts.Agent) {
 		// Kit's Install records the entry it writes, so a later install can
 		// update it. Writing planned bytes ourselves would leave it unrecorded.
 		install := agentmcp.Install
@@ -82,6 +88,57 @@ func Install(opts Options) (Result, error) {
 		}
 	}
 	return result, nil
+}
+
+// PlanOnBytes plans a Kit MCP registration against in-memory config bytes
+// without writing to the caller's config path, honoring any existing .agentmcp
+// ownership sidecar beside the real config path.
+func PlanOnBytes(data []byte, opts Options) ([]byte, bool, error) {
+	if err := errors.Join(Validate(opts), CheckDataDir(opts.Agent)); err != nil {
+		return nil, false, err
+	}
+	if !UsesKit(opts.Agent) {
+		return nil, false, fmt.Errorf("agent %q does not use Kit MCP installation", opts.Agent)
+	}
+	name, err := ConfigPath(opts)
+	if err != nil {
+		return nil, false, err
+	}
+	dir, err := os.MkdirTemp("", "roborev-mcp-plan-*")
+	if err != nil {
+		return nil, false, err
+	}
+	defer os.RemoveAll(dir)
+	base := filepath.Base(name)
+	tmpConfig := filepath.Join(dir, base)
+	if err := os.WriteFile(tmpConfig, data, 0o600); err != nil {
+		return nil, false, err
+	}
+	sidecarName := "." + base + ".agentmcp"
+	sidecarData, err := os.ReadFile(filepath.Join(filepath.Dir(name), sidecarName))
+	if err != nil && !os.IsNotExist(err) {
+		return nil, false, err
+	}
+	if err == nil {
+		if err := os.WriteFile(filepath.Join(dir, sidecarName), sidecarData, 0o600); err != nil {
+			return nil, false, err
+		}
+	}
+	result, err := agentmcp.PlanInstall(agentmcp.Agent(opts.Agent), agentmcp.InstallOptions{
+		ConfigPath: tmpConfig,
+		Name:       "roborev",
+		Server:     Server(opts),
+	})
+	if errors.Is(err, agentmcp.ErrForeignServer) {
+		if result.Foreign != nil && result.Foreign.ManagedBy != "" {
+			return nil, false, fmt.Errorf("%s: %w", name, managedServerError(result.Foreign.ManagedBy))
+		}
+		return nil, false, fmt.Errorf("%s: %w; save any custom settings in the \"roborev\" entry, remove it, and install again", name, err)
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return result.Data, result.Changed, nil
 }
 
 // A manager may suffix its name with a private entry ID. Report only the name.
