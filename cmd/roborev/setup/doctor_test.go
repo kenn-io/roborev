@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +25,7 @@ import (
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/githook"
@@ -936,4 +938,40 @@ func TestDoctorGlobalConfigAuthKeySource(t *testing.T) {
 	require.NotEmpty(t, checks)
 	assert.Equal(t, doctorFail, checks[0].Status)
 	assert.Contains(t, strings.Join(checks[0].Details, " "), "ROBOREV_AUTH_KEY")
+}
+
+func TestDoctorHonorsAgentEnvAllowlist(t *testing.T) { //nolint:paralleltest // mutates process env and global allowlist
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fixture")
+	}
+	prevAllowlist := launch.EffectiveEnvAllowlist(t.Context())
+	launch.SetAgentEnvAllowlist(nil)
+	t.Cleanup(func() { launch.SetAgentEnvAllowlist(prevAllowlist) })
+
+	dataDir := t.TempDir()
+	t.Setenv("ROBOREV_DATA_DIR", dataDir)
+	t.Setenv("ALLOWED_DOCTOR_VAR", "doctor-allowed-ok")
+	t.Setenv("EXCLUDED_DOCTOR_SECRET", "doctor-must-not-leak")
+
+	envDump := filepath.Join(t.TempDir(), "cursor-probe-env.txt")
+	fakeCursor := filepath.Join(t.TempDir(), "agent")
+	script := fmt.Sprintf(`#!/bin/sh
+printf 'allowed=[%%s] secret=[%%s]\n' "${ALLOWED_DOCTOR_VAR:-}" "${EXCLUDED_DOCTOR_SECRET:-}" > %q
+printf 'cursor-agent 1.2.3\n'
+`, envDump)
+	require.NoError(t, os.WriteFile(fakeCursor, []byte(script), 0o700))
+
+	cfgContent := fmt.Sprintf(
+		"agent_env_allowlist = [\"PATH\", \"ALLOWED_DOCTOR_VAR\"]\ncursor_cmd = %q\n",
+		fakeCursor,
+	)
+	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "config.toml"), []byte(cfgContent), 0o600))
+
+	env := loadDoctorEnv(t.Context(), "", fakeDoctorDaemon{})
+	require.NoError(t, env.globalErr)
+	_ = checkDoctorAgents(env)
+
+	raw, err := os.ReadFile(envDump)
+	require.NoError(t, err)
+	assert.Equal(t, "allowed=[doctor-allowed-ok] secret=[]\n", string(raw))
 }

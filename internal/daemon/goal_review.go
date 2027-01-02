@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -92,6 +93,9 @@ func (s *Server) enqueueGoalReviewWithConfig(ctx context.Context, req daemonapi.
 	}
 	job, err := s.db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: snapshot.ID(), Branch: gitrepo.CurrentBranch(ctx, root), Agent: a.Name(), Model: resolution.ModelForSelectedAgent(a.Name(), req.Model), Provider: req.Provider, RequestedModel: req.Model, RequestedProvider: req.Provider, Reasoning: reasoning, ReviewType: config.ReviewTypeGoal, JobType: storage.JobTypeGoalReview, Prompt: goalreview.BuildPrompt(snapshot), PromptPrebuilt: true, Label: "Superpowers " + snapshot.Stage + " review", WorktreePath: worktree, Source: req.Source})
 	if err != nil {
+		if errors.Is(err, config.ErrInvalidModelSpec) {
+			return bad(err)
+		}
 		return errorJSON(http.StatusInternalServerError, err.Error()), nil
 	}
 	job.RepoPath = repo.RootPath

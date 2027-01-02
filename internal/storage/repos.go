@@ -420,18 +420,25 @@ var ErrRepoHasJobs = errors.New("repository has existing jobs; use cascade to de
 // If cascade is true, also deletes all jobs, reviews, and responses for the repo
 // If cascade is false and jobs exist, returns ErrRepoHasJobs
 func (db *DB) DeleteRepo(repoID int64, cascade bool) error {
+	_, err := db.DeleteRepoWithJobIDs(context.Background(), repoID, cascade)
+	return err
+}
+
+// DeleteRepoWithJobIDs deletes a repo and, when cascade is true, its
+// associated jobs, reviews, and responses, returning the IDs of the deleted
+// jobs so callers can remove their on-disk log files after the transaction commits.
+func (db *DB) DeleteRepoWithJobIDs(ctx context.Context, repoID int64, cascade bool) ([]int64, error) {
 	// Use a dedicated connection with BEGIN IMMEDIATE for proper locking
 	// This ensures no job can be enqueued between the count check and delete
-	ctx := context.Background()
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer conn.Close()
 
 	// BEGIN IMMEDIATE acquires a write lock immediately, preventing races
 	if err := BeginImmediate(ctx, conn); err != nil {
-		return err
+		return nil, err
 	}
 
 	// Ensure rollback on error
@@ -448,23 +455,42 @@ func (db *DB) DeleteRepo(repoID int64, cascade bool) error {
 	var jobCount int
 	err = conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM review_jobs WHERE repo_id = ?`, repoID).Scan(&jobCount)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	if !cascade && jobCount > 0 {
-		return ErrRepoHasJobs
+		return nil, ErrRepoHasJobs
 	}
 
+	var deletedJobIDs []int64
 	if cascade {
+		rows, err := conn.QueryContext(ctx, `SELECT id FROM review_jobs WHERE repo_id = ?`, repoID)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			deletedJobIDs = append(deletedJobIDs, id)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+
 		// Delete in correct order due to foreign keys
 		// 1a. Delete responses for jobs in this repo (job_id based)
-		_, err := conn.ExecContext(ctx, `
+		_, err = conn.ExecContext(ctx, `
 			DELETE FROM responses WHERE job_id IN (
 				SELECT id FROM review_jobs WHERE repo_id = ?
 			)
 		`, repoID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 
 		// 1b. Delete responses for commits in this repo (legacy commit_id based)
@@ -474,7 +500,7 @@ func (db *DB) DeleteRepo(repoID int64, cascade bool) error {
 			)
 		`, repoID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 
 		// 2. Delete reviews for jobs in this repo
@@ -484,19 +510,19 @@ func (db *DB) DeleteRepo(repoID int64, cascade bool) error {
 			)
 		`, repoID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 
 		// Archived reviews belong to the deleted jobs just as active reviews do.
 		if _, err := conn.ExecContext(ctx, `DELETE FROM legacy_reviews WHERE job_id IN (SELECT id FROM review_jobs WHERE repo_id = ?)`, repoID); err != nil {
-			return err
+			return nil, err
 		}
 
 		if _, err := conn.ExecContext(ctx, `DELETE FROM job_content WHERE job_id IN (SELECT id FROM review_jobs WHERE repo_id = ?)`, repoID); err != nil {
-			return err
+			return nil, err
 		}
 		if _, err := conn.ExecContext(ctx, `DELETE FROM review_invocations WHERE job_id IN (SELECT id FROM review_jobs WHERE repo_id = ?)`, repoID); err != nil {
-			return err
+			return nil, err
 		}
 		if _, err := conn.ExecContext(ctx, `
 			DELETE FROM experiment_assignments
@@ -506,41 +532,41 @@ func (db *DB) DeleteRepo(repoID int64, cascade bool) error {
 				SELECT panel_run_uuid FROM review_jobs WHERE repo_id = ? AND panel_run_uuid IS NOT NULL
 			))
 		`, ReviewUnitJob, repoID, ReviewUnitPanel, repoID); err != nil {
-			return err
+			return nil, err
 		}
 
 		// 3. Delete jobs for this repo
 		_, err = conn.ExecContext(ctx, `DELETE FROM review_jobs WHERE repo_id = ?`, repoID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 
 		// 4. Delete commits for this repo
 		_, err = conn.ExecContext(ctx, `DELETE FROM commits WHERE repo_id = ?`, repoID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 
 	if err := deleteRepoLocalState(ctx, conn, repoID); err != nil {
-		return err
+		return nil, err
 	}
 
 	// Delete the repo itself
 	result, err := conn.ExecContext(ctx, `DELETE FROM repos WHERE id = ?`, repoID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	affected, _ := result.RowsAffected()
 	if affected == 0 {
-		return sql.ErrNoRows
+		return nil, sql.ErrNoRows
 	}
 
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
-		return err
+		return nil, err
 	}
 	committed = true
-	return nil
+	return deletedJobIDs, nil
 }
 
 // MergeRepos moves all jobs and commits from sourceRepoID to targetRepoID, then deletes the source repo

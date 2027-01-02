@@ -4,6 +4,7 @@ import (
 	"math"
 	"time"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/tokens"
 )
@@ -56,6 +57,14 @@ func completeCount(usage tokens.Usage) int {
 // SetJobBudgetAgent records a substitution only while the worker owns the job.
 // The lock survives automatic retries and failover; explicit reruns reset it.
 func SetJobBudgetAgent(db *storage.DB, jobID int64, workerID, name, model, fallbackAgent, fallbackModel string) (bool, error) {
+	if err := config.ValidateModelSpec(name, model); err != nil {
+		return false, err
+	}
+	if fallbackAgent != "" {
+		if err := config.ValidateModelSpec(fallbackAgent, fallbackModel); err != nil {
+			return false, err
+		}
+	}
 	result, err := db.Exec(`UPDATE review_jobs
   SET agent=?,model=?,provider=NULL,session_id=NULL,budget_routing_locked=1,
       budget_original_agent=agent,

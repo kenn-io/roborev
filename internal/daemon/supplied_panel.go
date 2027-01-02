@@ -214,7 +214,10 @@ func (c *SuppliedPanelCheck) jobConfig() (*reviewplan.CiCheckConfig, error) {
 
 func suppliedPanelRequestError(err error) (*daemonapi.RawJSONOutput, error) {
 	status := http.StatusInternalServerError
-	if errors.Is(err, storage.ErrPanelRequestConflict) {
+	switch {
+	case errors.Is(err, config.ErrInvalidModelSpec):
+		status = http.StatusBadRequest
+	case errors.Is(err, storage.ErrPanelRequestConflict):
 		status = http.StatusConflict
 	}
 	return errorJSON(status, fmt.Sprintf("enqueue panel: %v", err)), nil

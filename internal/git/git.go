@@ -2086,32 +2086,20 @@ func ReadBlob(ctx context.Context, repoPath, oid string) ([]byte, error) {
 	return out, nil
 }
 
-// runReviewDiff runs a review diff command and, when git exits with code 128,
-// retries it once with --no-textconv after the subcommand. A failing textconv
-// driver, such as Git for Windows' PDF converter on a file it does not
-// recognize, makes git exit 128; without conversion git reports the file as
-// binary instead. Working converters never trigger the retry.
-func runReviewDiff(args []string, run func(args []string) error) error {
-	args = slices.Concat(args[:1], []string{"--no-color"}, args[1:])
-	err := run(args)
-	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() == 128 {
-		err = run(slices.Concat(args[:1], []string{"--no-textconv"}, args[1:]))
+func reviewDiffOutput(ctx context.Context, repoPath string, args []string, env ...string) ([]byte, error) {
+	allowWorktree := len(args) > 0 && args[0] == "diff" &&
+		(len(args) < 2 || (!IsRange(args[1]) && args[1] != "--cached"))
+	args = slices.Concat(args[:1], []string{"--no-ext-diff", "--no-color", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"}, args[1:])
+	cmd := newGitCmdContext(ctx, args...)
+	cmd.Dir = repoPath
+	if len(env) > 0 {
+		cmd.Env = append(cmd.Environ(), env...)
 	}
-	return err
-}
-
-func reviewDiffOutput(ctx context.Context, repoPath string, args []string, env ...string) (out []byte, err error) {
-	args = slices.Concat(args[:1], []string{"--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"}, args[1:])
-	err = runReviewDiff(args, func(args []string) error {
-		cmd := newGitCmdContext(ctx, args...)
-		cmd.Dir = repoPath
-		if len(env) > 0 {
-			cmd.Env = append(cmd.Environ(), env...)
-		}
-		out, err = gitOutput(cmd)
-		return err
-	})
-	return out, err
+	out, err := gitOutput(cmd)
+	if err != nil {
+		return nil, err
+	}
+	return expandUTF16BinaryDiffs(ctx, repoPath, "", allowWorktree, out), nil
 }
 
 // GetRangeFilesChangedCtx returns changed paths present at the end of the range.
