@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1627,84 +1626,22 @@ func TestGetDirtyDiffReadOnlyObjects(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires Unix modes")
 	}
-	listObjects := func(t *testing.T, objectsDir string) []string {
-		t.Helper()
-		var entries []string
-		err := filepath.WalkDir(objectsDir, func(path string, d os.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			rel, relErr := filepath.Rel(objectsDir, path)
-			if relErr != nil {
-				return relErr
-			}
-			if rel != "." {
-				entries = append(entries, rel)
-			}
-			return nil
-		})
-		require.NoError(t, err)
-		return entries
+	repo := NewTestRepoWithCommit(t)
+	repo.WriteFile("new.txt", "content\n")
+	// git add --intent-to-add writes the empty blob e69de29 into this folder,
+	// which another object in the repo may already have created.
+	objects := filepath.Join(repo.Dir, ".git", "objects", "e6")
+	require.NoError(t, os.MkdirAll(objects, 0o755))
+	require.NoError(t, os.Chmod(objects, 0o555))
+	t.Cleanup(func() { assert.NoError(t, os.Chmod(objects, 0o755)) })
+	if f, err := os.CreateTemp(objects, "probe"); err == nil {
+		require.NoError(t, f.Close())
+		require.NoError(t, os.Remove(f.Name()))
+		t.Skip("current user can write to read-only directories")
 	}
 
-	for _, tc := range []struct {
-		name              string
-		forceNoAttrSource bool
-	}{
-		{name: "default_attr_source"},
-		{name: "without_attr_source_fallback", forceNoAttrSource: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if tc.forceNoAttrSource {
-				prev := attrSourceSupport.Swap(1)
-				t.Cleanup(func() { attrSourceSupport.Store(prev) })
-			}
-			repo := NewTestRepoWithCommit(t)
-			repo.WriteFile("tracked.txt", "v1\n")
-			repo.Run("add", "tracked.txt")
-			repo.Run("commit", "-m", "add tracked")
-
-			// Modify tracked file and add a new untracked file.
-			repo.WriteFile("tracked.txt", "v2\n")
-			repo.WriteFile("new.txt", "untracked content\n")
-
-			objectsDir := filepath.Join(repo.Dir, ".git", "objects")
-			before := listObjects(t, objectsDir)
-
-			// Lock down .git/objects and all existing subdirectories so any
-			// write attempt into the permanent object store fails immediately.
-			var lockedDirs []string
-			err := filepath.WalkDir(objectsDir, func(path string, d os.DirEntry, walkErr error) error {
-				if walkErr != nil {
-					return walkErr
-				}
-				if d.IsDir() {
-					lockedDirs = append(lockedDirs, path)
-				}
-				return nil
-			})
-			require.NoError(t, err)
-			t.Cleanup(func() {
-				for _, d := range lockedDirs {
-					assert.NoError(t, os.Chmod(d, 0o755))
-				}
-			})
-			for _, d := range slices.Backward(lockedDirs) {
-				require.NoError(t, os.Chmod(d, 0o555))
-			}
-			if f, err := os.CreateTemp(objectsDir, "probe"); err == nil {
-				require.NoError(t, f.Close())
-				require.NoError(t, os.Remove(f.Name()))
-				t.Skip("current user can write to read-only directories")
-			}
-
-			diff, err := GetDirtyDiff(repo.Dir)
-			require.NoError(t, err)
-			assert.Contains(t, diff, "+v2")
-			assert.Contains(t, diff, "+untracked content")
-			assert.Equal(t, before, listObjects(t, objectsDir), "dirty diff must not write to permanent .git/objects")
-		})
-	}
+	_, err := GetDirtyDiff(repo.Dir)
+	require.ErrorContains(t, err, "git add --intent-to-add")
 }
 
 func TestGetDirtyDiffModes(t *testing.T) {

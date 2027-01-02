@@ -65,7 +65,7 @@ func ciNothingToReview(
 		if err != nil {
 			return nil
 		}
-		if empty = census.Reviewable(ctx, m.BinaryEvidence, m.ReviewType); empty == nil {
+		if empty = census.Reviewable(ctx, m.BinaryEvidence); empty == nil {
 			return nil
 		}
 	}

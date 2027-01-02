@@ -381,8 +381,8 @@ Examples:
 				// Use working-tree repo config (not default branch) for
 				// dirty reviews so local exclude_patterns changes apply.
 				// When the selected panel includes a security member, capture
-				// without repository exclude patterns or .gitattributes
-				// overrides so the security reviewer sees every modified file.
+				// without repository exclude patterns so the security reviewer
+				// sees every modified file.
 				globalCfg, _ := cli.LoadConfig()
 				diffType, err := dirtyDiffReviewType(ctx, root, branchName, globalCfg, reviewType, panel, local)
 				if err != nil {
@@ -391,11 +391,7 @@ Examples:
 				excludes := config.ResolveExcludePatternsLocal(
 					root, globalCfg, diffType,
 				)
-				diffContent, err = git.GetDirtyDiffWithOptions(
-					root,
-					git.DiffOptions{IgnoreAttributes: diffType == "security"},
-					excludes...,
-				)
+				diffContent, err = git.GetDirtyDiff(root, excludes...)
 				if err != nil {
 					return fmt.Errorf("get dirty diff: %w", err)
 				}
@@ -658,7 +654,7 @@ func runLocalReview(cmd *cobra.Command, repoPath string, gitRef, diffContent str
 		// pass. Skip instead. A census failure leaves prompt building to
 		// report the error.
 		if census, censusErr := prompt.TakeReviewPathCensus(ctx, repoPath, gitRef, excludes); censusErr == nil {
-			if empty := census.Reviewable(ctx, settings.BinaryEvidence, reviewType); empty != nil {
+			if empty := census.Reviewable(ctx, settings.BinaryEvidence); empty != nil {
 				fmt.Fprintf(out, "Skipped: %s\n", empty)
 				return nil
 			}

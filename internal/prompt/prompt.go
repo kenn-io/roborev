@@ -340,7 +340,7 @@ func (b *Builder) BuildWithSnapshotTarget(
 	if err != nil {
 		return result, err
 	}
-	text, evidenceCleanup, err := b.AppendBinaryEvidence(text, gitRef, reviewType, excludes, target)
+	text, evidenceCleanup, err := b.AppendBinaryEvidence(text, gitRef, excludes, target)
 	if err != nil {
 		return result, err
 	}
@@ -862,11 +862,7 @@ func (b *Builder) buildSinglePrompt(sha string, contextCount int, agentName, rev
 		Author:  escapeXML(info.Author),
 		Message: escapeXML(info.Body),
 	}
-	diff, err := git.GetDiffWithOptionsCtx(
-		b.context(), b.repoPath, sha,
-		diffOptionsForReviewType(reviewType),
-		b.resolveExcludes(reviewType)...,
-	)
+	diff, err := git.GetDiffCtx(b.context(), b.repoPath, sha, b.resolveExcludes(reviewType)...)
 	if err != nil {
 		return "", fmt.Errorf("get diff: %w", err)
 	}
@@ -954,11 +950,7 @@ func (b *Builder) buildRangePrompt(rangeRef string, contextCount int, agentName,
 	ctx.optional.KataContext = kataView
 	ctx.optional.SessionContext = b.resolveSessionContext(sessionInputs)
 	currentView := RangeSubjectContext{Count: len(commits), PullRequest: b.pullRequestContext(), Entries: entries}
-	diff, err := git.GetRangeDiffWithOptionsCtx(
-		b.context(), b.repoPath, rangeRef,
-		diffOptionsForReviewType(reviewType),
-		b.resolveExcludes(reviewType)...,
-	)
+	diff, err := git.GetRangeDiffCtx(b.context(), b.repoPath, rangeRef, b.resolveExcludes(reviewType)...)
 	if err != nil {
 		return "", fmt.Errorf("get diff: %w", err)
 	}

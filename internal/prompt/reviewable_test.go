@@ -1,12 +1,10 @@
 package prompt
 
 import (
-	"os/exec"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
-	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -27,38 +25,12 @@ func TestReviewableCountsBinaryEvidenceForCleanMerge(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, census.Reviewed, "a clean merge has an empty combined diff")
 
-	require.NoError(t, census.Reviewable(t.Context(), true, ""))
+	require.NoError(t, census.Reviewable(t.Context(), true))
 	var empty *NoReviewableChangesError
-	require.ErrorAs(t, census.Reviewable(t.Context(), false, ""), &empty)
+	require.ErrorAs(t, census.Reviewable(t.Context(), false), &empty)
 
 	excluded, err := TakeReviewPathCensus(t.Context(), repo.Root, merge, []string{"*.png"})
 	require.NoError(t, err)
-	require.ErrorAs(t, excluded.Reviewable(t.Context(), true, ""), &empty,
+	require.ErrorAs(t, excluded.Reviewable(t.Context(), true), &empty,
 		"excluded binary files are not evidence")
-}
-
-// A clean merge that brings in a UTF-16 file forced to text by base
-// .gitattributes has binary evidence under security review (which ignores
-// attributes) but not under ordinary review (which honors base attributes).
-func TestReviewableMatchesSecurityAttributePolicyForCleanMerge(t *testing.T) {
-	if exec.CommandContext(t.Context(), "git", "--attr-source="+git.EmptyTreeSHA, "--version").Run() != nil {
-		t.Skip("git binary does not support --attr-source (requires Git 2.42+)")
-	}
-	repo := testutil.NewTestRepoWithCommit(t)
-	repo.CommitFile(".gitattributes", "utf16.txt diff\n", "force utf16 text")
-	trunk := repo.Run("branch", "--show-current")
-	repo.Run("checkout", "-b", "side")
-	repo.CommitFile("utf16.txt", "\xff\xfeH\x00i\x00\n\x00", "add utf16")
-	repo.Run("checkout", trunk)
-	repo.CommitFile("trunk.txt", "trunk\n", "trunk change")
-	repo.Run("merge", "--no-ff", "side", "-m", "merge side")
-	merge := repo.HeadSHA()
-
-	census, err := TakeReviewPathCensus(t.Context(), repo.Root, merge, nil)
-	require.NoError(t, err)
-	require.Empty(t, census.Reviewed)
-
-	require.NoError(t, census.Reviewable(t.Context(), true, "security"))
-	var empty *NoReviewableChangesError
-	require.ErrorAs(t, census.Reviewable(t.Context(), true, ""), &empty)
 }
