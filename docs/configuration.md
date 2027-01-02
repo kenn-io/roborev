@@ -2763,6 +2763,11 @@ readiness or hide CI recovery information, because reviews can still run. This
 availability check does not execute the CLI, read usage data, or test an HTTP
 provider's reachability or authentication.
 
+The `cost` component is also unhealthy when prices stop arriving: more than half
+of the latest reviews that ended over an hour ago have no recorded price. The
+check covers up to 100 reviews from the past day and needs at least five. It
+skips an agent and model that had no priced job in the past week.
+
 Usage indexing can lag behind job completion. The daemon retries fresh misses
 and periodically revisits terminal jobs from the past week that still lack a
 recorded price. With AgentsView v0.47.0 or later, a successful periodic page

@@ -3956,7 +3956,7 @@ func (s *Server) humaGetHealth(
 	}
 	// Missing accounting data degrades health without blocking review work
 	// or hiding the CI recovery that explains an outstanding review failure.
-	cost := costSourceHealth(cfg)
+	cost := costHealth(ctx, cfg, s.db)
 	if !cost.Healthy {
 		allHealthy = false
 	}
