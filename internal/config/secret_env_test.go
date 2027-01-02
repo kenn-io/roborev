@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -96,6 +97,20 @@ func TestDaemonSecretEnvKeys(t *testing.T) {
 			c := &Config{Sync: SyncConfig{Enabled: true, PostgresURL: tc.url}}
 			assert.ElementsMatch(t, tc.want, c.DaemonSecretEnvKeys())
 		})
+	}
+
+	// Lowercase variable names matching allowlisted uppercase names are
+	// case-distinct on Unix and must still be stripped there.
+	lowercaseCfg := &Config{
+		Sync: SyncConfig{
+			Enabled:     true,
+			PostgresURL: "${tmp} user=${user} host=${aws_region}",
+		},
+	}
+	if runtime.GOOS == "windows" {
+		assert.Empty(t, lowercaseCfg.DaemonSecretEnvKeys())
+	} else {
+		assert.ElementsMatch(t, []string{"tmp", "user", "aws_region"}, lowercaseCfg.DaemonSecretEnvKeys())
 	}
 
 	var nilCfg *Config

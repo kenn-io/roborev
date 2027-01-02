@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"runtime"
 	"strings"
 )
 
@@ -39,7 +40,11 @@ func (c *Config) DaemonSecretEnvKeys() []string {
 		if key == "" {
 			return
 		}
-		if _, skip := nonDaemonEnvKeys[strings.ToUpper(key)]; skip {
+		lookupKey := key
+		if runtime.GOOS == "windows" {
+			lookupKey = strings.ToUpper(key)
+		}
+		if _, skip := nonDaemonEnvKeys[lookupKey]; skip {
 			return
 		}
 		if _, ok := seen[key]; ok {
