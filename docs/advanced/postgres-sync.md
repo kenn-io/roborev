@@ -65,7 +65,15 @@ machine_name = "laptop"   # Friendly name for this machine
 ```bash
 roborev sync status    # Show daemon sync health and pending items
 roborev sync now       # Trigger immediate sync
+roborev sync recover   # Pull all history from PostgreSQL after restoring a backup
 ```
+
+Use `roborev sync recover` after restoring an older SQLite backup so PostgreSQL
+overwrites stale backup rows (including reviews authored by this machine) before
+pushing remaining local-only changes. Recovery stores a hold in SQLite that
+pauses automatic/shutdown uploads and the local job queue across restarts until
+recovery completes. Recovery pulls every repository present in PostgreSQL, which
+restores repositories that were deliberately deleted locally.
 
 If the daemon is pushing a backlog, `roborev sync now` takes over after the
 current batch, pushes up to 500 items of each kind, and pulls. If more work

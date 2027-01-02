@@ -294,12 +294,13 @@ var killDaemonWithAuth = daemonapi.KillDaemonWithAuth
 // daemonRunCmd runs the daemon in the foreground (used by "daemon start" internally)
 func daemonRunCmd() *cobra.Command {
 	var (
-		dbPath       string
-		configPath   string
-		addr         string
-		workers      int
-		webDevOrigin string
-		queuePaused  bool
+		dbPath           string
+		configPath       string
+		addr             string
+		workers          int
+		webDevOrigin     string
+		queuePaused      bool
+		syncRecoveryHold bool
 	)
 
 	cmd := &cobra.Command{
@@ -421,6 +422,11 @@ func daemonRunCmd() *cobra.Command {
 					return fmt.Errorf("persist initial queue pause state: %w", err)
 				}
 			}
+			if syncRecoveryHold {
+				if err := db.SetSyncRecoveryHold(cmd.Context(), true); err != nil {
+					return fmt.Errorf("persist sync recovery hold: %w", err)
+				}
+			}
 			log.Printf("Database: %s", dbPath)
 
 			search, err := openDaemonSearch(db, dbPath, cfg)
@@ -534,6 +540,8 @@ func daemonRunCmd() *cobra.Command {
 	cmd.Flags().IntVar(&workers, "workers", 0, "number of workers (overrides config)")
 	cmd.Flags().BoolVar(&queuePaused, "queue-paused", false, "initial queue pause state before workers start")
 	_ = cmd.Flags().MarkHidden("queue-paused")
+	cmd.Flags().BoolVar(&syncRecoveryHold, "sync-recovery-hold", false, "hold PostgreSQL uploads and job claiming in SQLite until backup recovery finishes")
+	_ = cmd.Flags().MarkHidden("sync-recovery-hold")
 	cmd.Flags().StringVar(&webDevOrigin, "web-dev-origin", "", "exact loopback origin for web development")
 	if err := cmd.Flags().MarkHidden("web-dev-origin"); err != nil {
 		panic(err)

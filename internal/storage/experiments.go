@@ -518,3 +518,24 @@ func (db *DB) UpsertPulledExperimentDefinition(ctx context.Context, definition S
 	}
 	return nil
 }
+
+// RecoverPulledExperimentDefinition overwrites any stale local experiment
+// definition during backup recovery so PostgreSQL's record wins and is marked
+// synced.
+func (db *DB) RecoverPulledExperimentDefinition(ctx context.Context, definition SyncableExperimentDefinition) error {
+	_, err := db.ExecContext(ctx, `
+		INSERT INTO experiment_definitions (
+			experiment_id, definition_hash, definition_json, first_seen_at,
+			source_machine_id, synced_at
+		) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(experiment_id) DO UPDATE SET
+			definition_hash = excluded.definition_hash,
+			definition_json = excluded.definition_json,
+			first_seen_at = excluded.first_seen_at,
+			source_machine_id = excluded.source_machine_id,
+			synced_at = excluded.synced_at`,
+		definition.ExperimentID, definition.DefinitionHash, definition.DefinitionJSON,
+		definition.FirstSeenAt.Format(time.RFC3339), definition.SourceMachineID,
+		time.Now().UTC().Format(time.RFC3339))
+	return err
+}

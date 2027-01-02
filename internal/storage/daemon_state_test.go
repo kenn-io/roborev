@@ -87,6 +87,58 @@ func TestQueuePauseStateDefaultsAndPersists(t *testing.T) {
 	assert.False(t, paused)
 }
 
+func TestSyncRecoveryHoldBlocksJobClaimsWithoutTouchingQueuePaused(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "recovery-hold.db")
+
+	db, err := Open(dbPath)
+	require.NoError(t, err)
+	repo, err := db.GetOrCreateRepo(t.TempDir(), "https://example.com/org/recovery-hold.git")
+	require.NoError(t, err)
+	job, err := db.EnqueueJob(EnqueueOpts{RepoID: repo.ID, GitRef: "aaa111", Agent: "test"})
+	require.NoError(t, err)
+
+	held, err := db.IsSyncRecoveryHold()
+	require.NoError(t, err)
+	assert.False(t, held)
+
+	require.NoError(t, db.SetSyncRecoveryHold(ctx, true))
+	require.NoError(t, db.Close())
+
+	// Hold persists across reopen and blocks job claiming without changing queue_paused.
+	reopened, err := Open(dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { reopened.Close() })
+
+	held, err = reopened.IsSyncRecoveryHold()
+	require.NoError(t, err)
+	assert.True(t, held)
+	paused, err := reopened.IsQueuePaused()
+	require.NoError(t, err)
+	assert.False(t, paused)
+
+	claimable, err := reopened.HasClaimableJob(ctx)
+	require.NoError(t, err)
+	assert.False(t, claimable)
+	fgCount, err := reopened.ClaimableForegroundReviews(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 0, fgCount)
+	claimed, err := reopened.ClaimJob("worker-1")
+	require.NoError(t, err)
+	assert.Nil(t, claimed)
+
+	// Clearing recovery hold resumes claiming.
+	require.NoError(t, reopened.SetSyncRecoveryHold(ctx, false))
+	claimable, err = reopened.HasClaimableJob(ctx)
+	require.NoError(t, err)
+	assert.True(t, claimable)
+	claimed, err = reopened.ClaimJob("worker-1")
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	assert.Equal(t, job.ID, claimed.ID)
+}
+
 func TestReviewOriginLocalRemotes(t *testing.T) {
 	t.Parallel()
 	base := t.TempDir()

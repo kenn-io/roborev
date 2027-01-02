@@ -105,7 +105,14 @@ worker and its status.`, example: `  roborev sync status`},
 state. This reads status without triggering an extra cycle; use sync now
 when you need an immediate attempt.`, example: `  roborev sync status`},
 	"sync now": {example: `  roborev sync now`},
-	"remap":    {example: `  roborev remap`},
+	"sync recover": {long: `Pull all history (including reviews authored by this machine) from PostgreSQL
+after restoring an older SQLite backup. Server records overwrite stale backup
+rows while automatic/shutdown uploads and the job queue stay held in SQLite
+until recovery finishes.
+
+Warning: recovery pulls every repository stored in PostgreSQL, which restores
+repositories that were deliberately deleted locally.`, example: `  roborev sync recover`},
+	"remap": {example: `  roborev remap`},
 	"agent-hook": {long: `Install optional coding-agent harness callbacks and inspect their tracked
 sessions. These reminders bring open findings back into an agent session;
 the git post-commit hook separately creates background reviews.`, example: `  roborev agent-hook install --dry-run

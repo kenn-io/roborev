@@ -7,4 +7,8 @@ export type SyncNowParams = {
    * Stream sync progress as NDJSON when set to 1
    */
   stream?: string;
+  /**
+   * Pull all PostgreSQL history (including this machine's own rows) so server records overwrite stale backup rows before pushing remaining local-only changes when set to 1
+   */
+  recover?: string;
 };
