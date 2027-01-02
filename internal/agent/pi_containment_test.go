@@ -32,6 +32,9 @@ func TestPiContainmentExtensionBlocksOutsidePaths(t *testing.T) {
 	inRepoFile := filepath.Join(root, "src", "main.go")
 	require.NoError(t, os.MkdirAll(filepath.Dir(inRepoFile), 0o700))
 	require.NoError(t, os.WriteFile(inRepoFile, []byte("package main\n"), 0o600))
+	atScopedFile := filepath.Join(root, "@types", "index.d.ts")
+	require.NoError(t, os.MkdirAll(filepath.Dir(atScopedFile), 0o700))
+	require.NoError(t, os.WriteFile(atScopedFile, []byte("export {};\n"), 0o600))
 
 	// Symlinks pointing outside the checkout.
 	canSymlink := true
@@ -91,6 +94,8 @@ process.stdout.write(JSON.stringify(results));
 	}
 	cases := []testCase{
 		{Name: "relative inside repo", Tool: "read", Cwd: root, Input: map[string]any{"path": "src/main.go"}, WantBlocked: false},
+		{Name: "at-scoped path inside repo", Tool: "read", Cwd: root, Input: map[string]any{"path": "@types/index.d.ts"}, WantBlocked: false},
+		{Name: "at-prefixed relative inside repo", Tool: "read", Cwd: root, Input: map[string]any{"path": "@src/main.go"}, WantBlocked: false},
 		{Name: "absolute inside repo", Tool: "read", Cwd: root, Input: map[string]any{"path": inRepoFile}, WantBlocked: false},
 		{Name: "grep default cwd inside repo", Tool: "grep", Cwd: root, Input: map[string]any{"pattern": "main"}, WantBlocked: false},
 		{Name: "find inside subdir", Tool: "find", Cwd: filepath.Join(root, "src"), Input: map[string]any{"pattern": "*.go"}, WantBlocked: false},
@@ -98,16 +103,22 @@ process.stdout.write(JSON.stringify(results));
 		{Name: "json_output not blocked", Tool: "json_output", Cwd: root, Input: map[string]any{"data": map[string]any{}}, WantBlocked: false},
 		{Name: "read without path blocked", Tool: "read", Cwd: root, Input: map[string]any{}, WantBlocked: true},
 		{Name: "parent traversal", Tool: "read", Cwd: root, Input: map[string]any{"path": "../secret.txt"}, WantBlocked: true},
+		{Name: "at-prefixed parent traversal", Tool: "read", Cwd: root, Input: map[string]any{"path": "@../secret.txt"}, WantBlocked: true},
 		{Name: "nested parent traversal", Tool: "grep", Cwd: filepath.Join(root, "src"), Input: map[string]any{"pattern": "x", "path": "../../outside"}, WantBlocked: true},
 		{Name: "tilde home path", Tool: "grep", Cwd: root, Input: map[string]any{"pattern": "token", "path": "~/.config"}, WantBlocked: true},
+		{Name: "at-prefixed tilde home path", Tool: "grep", Cwd: root, Input: map[string]any{"pattern": "token", "path": "@~/.config"}, WantBlocked: true},
 		{Name: "absolute outside path", Tool: "read", Cwd: root, Input: map[string]any{"path": outsideFile}, WantBlocked: true},
+		{Name: "at-prefixed absolute outside path", Tool: "read", Cwd: root, Input: map[string]any{"path": "@" + outsideFile}, WantBlocked: true},
+		{Name: "double-at absolute outside path", Tool: "read", Cwd: root, Input: map[string]any{"path": "@@" + outsideFile}, WantBlocked: true},
 		{Name: "file URL outside path", Tool: "read", Cwd: root, Input: map[string]any{"path": "file://" + filepath.ToSlash(outsideFile)}, WantBlocked: true},
+		{Name: "at-prefixed file URL outside path", Tool: "read", Cwd: root, Input: map[string]any{"path": "@file://" + filepath.ToSlash(outsideFile)}, WantBlocked: true},
 		{Name: "cwd outside root", Tool: "ls", Cwd: outsideDir, Input: map[string]any{}, WantBlocked: true},
 		{Name: "non-string path blocked", Tool: "read", Cwd: root, Input: map[string]any{"path": 123}, WantBlocked: true},
 	}
 	if canSymlink {
 		cases = append(cases,
 			testCase{Name: "symlink file escaping repo", Tool: "read", Cwd: root, Input: map[string]any{"path": "evil-link.txt"}, WantBlocked: true},
+			testCase{Name: "at-prefixed symlink file escaping repo", Tool: "read", Cwd: root, Input: map[string]any{"path": "@evil-link.txt"}, WantBlocked: true},
 			testCase{Name: "symlink dir escaping repo", Tool: "ls", Cwd: root, Input: map[string]any{"path": "evil-dir"}, WantBlocked: true},
 			testCase{Name: "file through escaping symlink dir", Tool: "read", Cwd: root, Input: map[string]any{"path": "evil-dir/secret.txt"}, WantBlocked: true},
 			testCase{Name: "non-existent file through escaping symlink dir", Tool: "read", Cwd: root, Input: map[string]any{"path": "evil-dir/new.txt"}, WantBlocked: true},

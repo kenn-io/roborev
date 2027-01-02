@@ -82,9 +82,33 @@ function urlForms(href) {
 	return [...out];
 }
 
+function primarySpellings(raw) {
+	// Older Pi releases (e.g. 1.0.4) strip a leading "@" before expanding paths,
+	// whereas newer releases treat "@" literally. Check both the literal path and
+	// the "@"-stripped form(s) unconditionally so "@/etc/passwd" or "@../secret"
+	// cannot bypass containment on older Pi while legitimate "@scoped/..." paths
+	// inside the checkout remain allowed.
+	const primaries = [raw];
+	if (raw.startsWith("@")) {
+		const once = raw.slice(1);
+		if (once !== "") primaries.push(once);
+		const all = raw.replace(/^@+/, "");
+		if (all !== "" && all !== once) primaries.push(all);
+	}
+	return primaries;
+}
+
 function candidateSpellings(raw) {
-	const list = raw.startsWith("file://") ? [raw, ...urlForms(raw)] : forms(raw);
-	return [...new Set(list)];
+	const primaries = primarySpellings(raw);
+	const mandatory = new Set(primaries);
+	const ordered = [...primaries];
+	for (const p of primaries) {
+		const extra = p.startsWith("file://") ? urlForms(p) : forms(p);
+		for (const v of extra) {
+			if (!ordered.includes(v)) ordered.push(v);
+		}
+	}
+	return { ordered, mandatory };
 }
 
 function resolveSpelling(spelling, baseDir) {
@@ -151,7 +175,7 @@ export default function roborevCheckoutContainment(pi) {
 			}
 
 			let canonicalExisting = null;
-			const spellings = candidateSpellings(rawPath);
+			const { ordered: spellings, mandatory } = candidateSpellings(rawPath);
 			for (let i = 0; i < spellings.length; i++) {
 				const abs = resolveSpelling(spellings[i], realCwd);
 				const { real, exists } = realpathNearest(abs);
@@ -161,12 +185,13 @@ export default function roborevCheckoutContainment(pi) {
 				} catch {
 					// Entry does not exist under this spelling.
 				}
-				// Always verify the written path (index 0). Variant spellings
-				// (NFD, curly apostrophe, narrow no-break space) are only openable
-				// by Pi's readCandidates when they actually exist on disk; skipping
-				// nonexistent variants avoids false rejections on absolute paths
-				// inside checkouts whose names contain accents or apostrophes.
-				if (i === 0 || exists || isSymlink) {
+				// Always verify primary paths (literal and "@"-stripped forms).
+				// Variant spellings (NFD, curly apostrophe, narrow no-break space)
+				// are only openable by Pi's readCandidates when they actually exist
+				// on disk; skipping nonexistent variants avoids false rejections on
+				// absolute paths inside checkouts whose names contain accents or
+				// apostrophes.
+				if (mandatory.has(spellings[i]) || exists || isSymlink) {
 					if (!isWithinRoot(real)) {
 						return { block: true, reason: "Access denied: path resolves outside the review checkout." };
 					}
@@ -174,7 +199,7 @@ export default function roborevCheckoutContainment(pi) {
 						return { block: true, reason: "Access denied: unresolved symlink." };
 					}
 				}
-				if (exists && canonicalExisting === null) {
+				if (exists && canonicalExisting === null && (!rawPath.startsWith("@") || i === 0)) {
 					canonicalExisting = real;
 				}
 			}
