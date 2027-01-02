@@ -1432,6 +1432,50 @@ func (o *ScanTokenUsageRequestOptions) GetHeader() (map[string]string, error) {
 	return nil, nil
 }
 
+// GetPanelCommentRequestOptions is the options needed to make a request to GetPanelComment.
+type GetPanelCommentRequestOptions struct {
+	Query *GetPanelCommentQuery
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *GetPanelCommentRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Query != nil {
+		if v, ok := any(o.Query).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Query", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *GetPanelCommentRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *GetPanelCommentRequestOptions) GetQuery() (map[string]any, error) {
+	return runtime.AsMap[any](o.Query)
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *GetPanelCommentRequestOptions) GetBody() any {
+	return nil
+}
+
+// GetHeader returns the headers as a map.
+func (o *GetPanelCommentRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // EnqueueSuppliedPanelRequestOptions is the options needed to make a request to EnqueueSuppliedPanel.
 type EnqueueSuppliedPanelRequestOptions struct {
 	Body *EnqueueSuppliedPanelBody
