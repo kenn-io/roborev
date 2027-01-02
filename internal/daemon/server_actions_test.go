@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"go.kenn.io/roborev/internal/daemon/daemontest"
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
+	gitpkg "go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/storage/pgsync"
 	"go.kenn.io/roborev/internal/testutil"
@@ -372,13 +374,15 @@ func TestHandleRerunJob(t *testing.T) {
 	t.Parallel()
 	server, db, tmpDir := newTestServer(t)
 
-	// Create a repo
-	repo, err := db.GetOrCreateRepo(tmpDir)
+	// Create a git repo so commit-target validation sees real commits.
+	gitRepo := testutil.NewTestRepoWithCommit(t)
+	headSHA := gitRepo.HeadSHA()
+	repo, err := db.GetOrCreateRepo(gitRepo.Path())
 	require.NoError(t, err, "GetOrCreateRepo failed")
 
 	t.Run("rerun failed job", func(t *testing.T) {
-		commit, _ := db.GetOrCreateCommit(repo.ID, "rerun-failed", "Author", "Subject", time.Now())
-		job, _ := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: "rerun-failed", Agent: "test"})
+		commit, _ := db.GetOrCreateCommit(repo.ID, headSHA, "Author", "Subject", time.Now())
+		job, _ := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: headSHA, Agent: "test"})
 		db.ClaimJob("worker-1")
 		db.FailJob(job.ID, "", "some error")
 
@@ -392,10 +396,10 @@ func TestHandleRerunJob(t *testing.T) {
 	})
 
 	t.Run("rerun request is idempotent", func(t *testing.T) {
-		commit, err := db.GetOrCreateCommit(repo.ID, "rerun-idempotent", "Author", "Subject", time.Now())
+		commit, err := db.GetOrCreateCommit(repo.ID, headSHA, "Author", "Subject", time.Now())
 		require.NoError(t, err)
 		job, err := db.EnqueueJob(storage.EnqueueOpts{
-			RepoID: repo.ID, CommitID: commit.ID, GitRef: "rerun-idempotent", Agent: "test",
+			RepoID: repo.ID, CommitID: commit.ID, GitRef: headSHA, Agent: "test",
 		})
 		require.NoError(t, err)
 		require.NoError(t, db.CancelJob(job.ID))
@@ -416,8 +420,8 @@ func TestHandleRerunJob(t *testing.T) {
 	})
 
 	t.Run("rerun canceled job", func(t *testing.T) {
-		commit, _ := db.GetOrCreateCommit(repo.ID, "rerun-canceled", "Author", "Subject", time.Now())
-		job, _ := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: "rerun-canceled", Agent: "test"})
+		commit, _ := db.GetOrCreateCommit(repo.ID, headSHA, "Author", "Subject", time.Now())
+		job, _ := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: headSHA, Agent: "test"})
 		db.CancelJob(job.ID)
 
 		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID}))
@@ -457,8 +461,8 @@ func TestHandleRerunJob(t *testing.T) {
 	})
 
 	t.Run("rerun done job", func(t *testing.T) {
-		commit, _ := db.GetOrCreateCommit(repo.ID, "rerun-done", "Author", "Subject", time.Now())
-		job, _ := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: "rerun-done", Agent: "test"})
+		commit, _ := db.GetOrCreateCommit(repo.ID, headSHA, "Author", "Subject", time.Now())
+		job, _ := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: headSHA, Agent: "test"})
 		// Claim and complete job
 		var claimed *storage.ReviewJob
 		for {
@@ -481,19 +485,21 @@ func TestHandleRerunJob(t *testing.T) {
 	})
 
 	t.Run("rerun reevaluates implicit effective model", func(t *testing.T) {
-		isolatedDB, isolatedDir := testutil.OpenTestDBWithDir(t)
+		isolatedDB, _ := testutil.OpenTestDBWithDir(t)
 		server := NewServer(isolatedDB, config.DefaultConfig(), "")
 		agentName := "rerun-implicit-model"
 		agent.RegisterForTest(t, &commandTestAgent{name: agentName, command: "go"})
 
-		repo, err := isolatedDB.GetOrCreateRepo(isolatedDir)
+		isolatedGit := testutil.NewTestRepoWithCommit(t)
+		sha := isolatedGit.HeadSHA()
+		repo, err := isolatedDB.GetOrCreateRepo(isolatedGit.Path())
 		require.NoError(t, err)
-		commit, err := isolatedDB.GetOrCreateCommit(repo.ID, "rerun-implicit-model", "Author", "Subject", time.Now())
+		commit, err := isolatedDB.GetOrCreateCommit(repo.ID, sha, "Author", "Subject", time.Now())
 		require.NoError(t, err)
 		job, err := isolatedDB.EnqueueJob(storage.EnqueueOpts{
 			RepoID:   repo.ID,
 			CommitID: commit.ID,
-			GitRef:   "rerun-implicit-model",
+			GitRef:   sha,
 			Agent:    agentName,
 			Model:    "minimax-m2.5-free",
 		})
@@ -519,12 +525,12 @@ func TestHandleRerunJob(t *testing.T) {
 		agent.RegisterForTest(t, &agent.FakeAgent{NameStr: selectedAgent})
 
 		commit, err := db.GetOrCreateCommit(
-			repo.ID, "rerun-selected-agent", "Author", "Subject", time.Now(),
+			repo.ID, headSHA, "Author", "Subject", time.Now(),
 		)
 		require.NoError(t, err)
 		job, err := db.EnqueueJob(storage.EnqueueOpts{
 			RepoID: repo.ID, CommitID: commit.ID,
-			GitRef: "rerun-selected-agent", Agent: "test",
+			GitRef: headSHA, Agent: "test",
 			Model: "old-effective", Provider: "old-provider",
 			RequestedModel: "requested-model", RequestedProvider: "requested-provider",
 			BackupAgent: "backup-agent", BackupModel: "backup-model",
@@ -591,22 +597,24 @@ func TestHandleRerunJob(t *testing.T) {
 	})
 
 	t.Run("rerun stores configured ACP identity", func(t *testing.T) {
-		isolatedDB, isolatedDir := testutil.OpenTestDBWithDir(t)
+		isolatedDB, _ := testutil.OpenTestDBWithDir(t)
 		cfg := config.DefaultConfig()
 		cfg.ACP = config.ACPAgentConfigs{
 			"rerun-acp": {Command: "go", Model: "acp-model"},
 		}
 		isolatedServer := NewServer(isolatedDB, cfg, "")
 		t.Cleanup(func() { require.NoError(t, isolatedServer.Close()) })
-		repo, err := isolatedDB.GetOrCreateRepo(isolatedDir)
+		isolatedGit := testutil.NewTestRepoWithCommit(t)
+		sha := isolatedGit.HeadSHA()
+		repo, err := isolatedDB.GetOrCreateRepo(isolatedGit.Path())
 		require.NoError(t, err)
 		commit, err := isolatedDB.GetOrCreateCommit(
-			repo.ID, "rerun-acp-agent", "Author", "Subject", time.Now(),
+			repo.ID, sha, "Author", "Subject", time.Now(),
 		)
 		require.NoError(t, err)
 		job, err := isolatedDB.EnqueueJob(storage.EnqueueOpts{
 			RepoID: repo.ID, CommitID: commit.ID,
-			GitRef: "rerun-acp-agent", Agent: "test",
+			GitRef: sha, Agent: "test",
 			RequestedModel: "original-model", RequestedProvider: "original-provider",
 		})
 		require.NoError(t, err)
@@ -684,16 +692,18 @@ func TestHandleRerunJob(t *testing.T) {
 }
 
 func TestRerunJobBroadcastsOnlyAcceptedRequest(t *testing.T) {
-	server, db, tempDir := newTestServer(t)
-	repo, err := db.GetOrCreateRepo(tempDir)
+	server, db, _ := newTestServer(t)
+	gitRepo := testutil.NewTestRepoWithCommit(t)
+	sha := gitRepo.HeadSHA()
+	repo, err := db.GetOrCreateRepo(gitRepo.Path())
 	require.NoError(t, err)
 	commit, err := db.GetOrCreateCommit(
-		repo.ID, "rerun-broadcast", "Author", "Subject", time.Now(),
+		repo.ID, sha, "Author", "Subject", time.Now(),
 	)
 	require.NoError(t, err)
 	job, err := db.EnqueueJob(storage.EnqueueOpts{
 		RepoID: repo.ID, CommitID: commit.ID,
-		GitRef: "rerun-broadcast", Agent: "test",
+		GitRef: sha, Agent: "test",
 	})
 	require.NoError(t, err)
 	require.NoError(t, db.CancelJob(job.ID))
@@ -1309,16 +1319,18 @@ func TestRerunAfterSignInFailureUsesCurrentAgent(t *testing.T) {
 	const signedOut, current = "rerun-signed-out", "rerun-signed-in"
 	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: signedOut})
 	agent.RegisterForTest(t, &agent.FakeAgent{NameStr: current})
-	db, repoPath := testutil.OpenTestDBWithDir(t)
+	db, _ := testutil.OpenTestDBWithDir(t)
 	cfg := config.DefaultConfig()
 	cfg.DefaultAgent = current
 	server := NewServer(db, cfg, "")
-	repo, err := db.GetOrCreateRepo(repoPath)
+	gitRepo := testutil.NewTestRepoWithCommit(t)
+	sha := gitRepo.HeadSHA()
+	repo, err := db.GetOrCreateRepo(gitRepo.Path())
 	require.NoError(t, err)
-	commit, err := db.GetOrCreateCommit(repo.ID, "rerun-signin", "Author", "Subject", time.Now())
+	commit, err := db.GetOrCreateCommit(repo.ID, sha, "Author", "Subject", time.Now())
 	require.NoError(t, err)
 	job, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID: repo.ID, CommitID: commit.ID, GitRef: "rerun-signin", Agent: signedOut,
+		RepoID: repo.ID, CommitID: commit.ID, GitRef: sha, Agent: signedOut,
 		Model: "old-model", RequestedModel: "old-model", RequestedProvider: "old-provider",
 	})
 	require.NoError(t, err)
@@ -1476,4 +1488,136 @@ func TestHandleAddCommentRefErrors(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 	assert.Contains(t, w.Body.String(), "look up review")
 	assert.Empty(t, events)
+}
+
+func TestRerunRejectsMissingCommitOrRangeAndPreservesReview(t *testing.T) {
+	t.Parallel()
+	server, db, _ := newTestServer(t)
+
+	gitRepo := testutil.NewTestRepoWithCommit(t)
+	baseSHA := gitRepo.HeadSHA()
+	headSHA := gitRepo.CommitFile("second.txt", "second\n", "second commit")
+	missingSHA := strings.Repeat("d", 40)
+
+	repo, err := db.GetOrCreateRepo(gitRepo.Path())
+	require.NoError(t, err)
+
+	completeJob := func(t *testing.T, opts storage.EnqueueOpts) *storage.ReviewJob {
+		t.Helper()
+		opts.RepoID = repo.ID
+		opts.Agent = "test"
+		job, err := db.EnqueueJob(opts)
+		require.NoError(t, err)
+		for {
+			claimed, err := db.ClaimJob("worker-missing-commit")
+			require.NoError(t, err)
+			require.NotNil(t, claimed)
+			if claimed.ID == job.ID {
+				break
+			}
+			require.NoError(t, testutil.CompleteReviewFixture(db, claimed.ID, "test", "prompt", "other"))
+		}
+		require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "test", "prompt", "preserved findings"))
+		return job
+	}
+
+	for _, tc := range []struct {
+		name    string
+		gitRef  string
+		jobType string
+		source  string
+		prompt  string
+		wantErr string
+	}{
+		{
+			name:    "missing single commit",
+			gitRef:  missingSHA,
+			jobType: storage.JobTypeReview,
+			wantErr: "is not in this repository",
+		},
+		{
+			name:    "missing supplied-prompt commit",
+			gitRef:  missingSHA,
+			jobType: storage.JobTypeReview,
+			source:  storage.JobSourceReviewPrompt,
+			prompt:  "supplied review prompt",
+			wantErr: "is not in this repository",
+		},
+		{
+			name:    "missing range start",
+			gitRef:  missingSHA + ".." + headSHA,
+			jobType: storage.JobTypeRange,
+			wantErr: "from range",
+		},
+		{
+			name:    "missing range end",
+			gitRef:  baseSHA + ".." + missingSHA,
+			jobType: storage.JobTypeRange,
+			wantErr: "from range",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job := completeJob(t, storage.EnqueueOpts{
+				GitRef:  tc.gitRef,
+				JobType: tc.jobType,
+				Source:  tc.source,
+				Prompt:  tc.prompt,
+			})
+
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID}))
+			testutil.AssertStatusCode(t, w, http.StatusBadRequest)
+			assert.Contains(t, w.Body.String(), tc.wantErr)
+
+			after, err := db.GetJobByID(job.ID)
+			require.NoError(t, err)
+			assert.Equal(t, storage.JobStatusDone, after.Status)
+			rev, err := db.GetReviewByJobID(job.ID)
+			require.NoError(t, err)
+			assert.Contains(t, rev.Output, "preserved findings")
+		})
+	}
+
+	t.Run("accepts existing range and root empty-tree range", func(t *testing.T) {
+		for _, gitRef := range []string{
+			baseSHA + ".." + headSHA,
+			gitpkg.EmptyTreeSHA + ".." + headSHA,
+		} {
+			job := completeJob(t, storage.EnqueueOpts{GitRef: gitRef, JobType: storage.JobTypeRange})
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID}))
+			testutil.AssertStatusCode(t, w, http.StatusOK)
+
+			after, err := db.GetJobByID(job.ID)
+			require.NoError(t, err)
+			assert.Equal(t, storage.JobStatusQueued, after.Status)
+		}
+	})
+
+	t.Run("accepts dirty and stored-prompt jobs without git lookup", func(t *testing.T) {
+		dirty := completeJob(t, storage.EnqueueOpts{GitRef: "dirty", JobType: storage.JobTypeDirty, DiffContent: "diff --git a/a b/a\n+x\n"})
+		task := completeJob(t, storage.EnqueueOpts{GitRef: "custom-task", JobType: storage.JobTypeTask, Prompt: "inspect"})
+		for _, job := range []*storage.ReviewJob{dirty, task} {
+			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID}))
+			testutil.AssertStatusCode(t, w, http.StatusOK)
+		}
+	})
+
+	t.Run("rejects local panel rerun when commit is missing", func(t *testing.T) {
+		members, synth := panelRunOpts(storage.EnqueueOpts{
+			RepoID: repo.ID, GitRef: missingSHA, JobType: storage.JobTypeReview, Agent: "test", PanelName: "p",
+		}, 1)
+		_, synthJob, err := db.EnqueuePanelRun(members, synth)
+		require.NoError(t, err)
+		markPanelMembersStatus(t, db, *synth.PanelRunUUID, storage.JobStatusDone)
+		markJobStatus(t, db, synthJob.ID, storage.JobStatusDone)
+
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: synthJob.ID}))
+		testutil.AssertStatusCode(t, w, http.StatusBadRequest)
+		assert.Contains(t, w.Body.String(), "is not in this repository")
+
+		var count int
+		require.NoError(t, db.QueryRowContext(t.Context(),
+			"SELECT COUNT(DISTINCT panel_run_uuid) FROM review_jobs WHERE panel_run_uuid != ''",
+		).Scan(&count))
+		assert.Equal(t, 1, count)
+	})
 }

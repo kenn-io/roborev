@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/storage/cistore"
+	"go.kenn.io/roborev/internal/testutil"
 )
 
 // panelRunOpts returns enqueue options for one panel run: memberCount members
@@ -39,13 +40,15 @@ func enqueueServerPanelRun(
 	t *testing.T, db *storage.DB, memberCount int,
 ) (uuid.UUID, []*storage.ReviewJob, *storage.ReviewJob) {
 	t.Helper()
-	repo, err := db.GetOrCreateRepo(t.TempDir())
+	gitRepo := testutil.NewTestRepoWithCommit(t)
+	sha := gitRepo.HeadSHA()
+	repo, err := db.GetOrCreateRepo(gitRepo.Path())
 	require.NoError(t, err)
-	commit, err := db.GetOrCreateCommit(repo.ID, "deadbeef", "Author", "Subject", time.Now())
+	commit, err := db.GetOrCreateCommit(repo.ID, sha, "Author", "Subject", time.Now())
 	require.NoError(t, err)
 
 	opts, synthesis := panelRunOpts(storage.EnqueueOpts{
-		RepoID: repo.ID, CommitID: commit.ID, GitRef: "deadbeef", Agent: "test",
+		RepoID: repo.ID, CommitID: commit.ID, GitRef: sha, Agent: "test",
 		JobType: storage.JobTypeReview, PanelName: "panel",
 	}, memberCount)
 	members, synth, err := db.EnqueuePanelRun(opts, synthesis)
@@ -152,7 +155,7 @@ func TestCancelSynthesisBroadcastsEveryCanceledJob(t *testing.T) {
 			assert.Contains(t, wantIDs, event.JobID)
 			assert.NotEmpty(t, event.Repo)
 			assert.NotEmpty(t, event.RepoName)
-			assert.Equal(t, "deadbeef", event.SHA)
+			assert.Equal(t, synth.GitRef, event.SHA)
 			delete(wantIDs, event.JobID)
 		case <-time.After(time.Second):
 			require.FailNow(t, "timed out waiting for review.canceled events")
