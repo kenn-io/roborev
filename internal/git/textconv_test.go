@@ -195,10 +195,22 @@ func TestReviewDiffsDecodeWorkingTreeEncodingUTF16(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, withoutAttr, "Binary files a/data.u16 and b/data.u16 differ")
 
+	// Uncommitted working-tree-encoding still applies to dirty diffs while
+	// committed diffs stay isolated to base attributes.
+	repo.WriteFile(".gitattributes", "*.u16 working-tree-encoding=UTF-16LE\n")
+	repo.WriteFile("data.u16", encodeUTF16LE("dirty wte\n")[2:])
+	dirtyWithAttr, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+	assert.Contains(t, dirtyWithAttr, "-new wte")
+	assert.Contains(t, dirtyWithAttr, "+dirty wte")
+	stillIsolated, err := GetDiffCtx(ctx, repo.Dir, withoutAttrHead)
+	require.NoError(t, err)
+	assert.Contains(t, stillIsolated, "Binary files a/data.u16 and b/data.u16 differ")
+	repo.WriteFile("data.u16", rawV2)
+
 	// Commit working-tree-encoding=UTF-16LE in the base commit, then commit a
 	// raw BOM-less UTF-16LE blob update via update-index so both blobs stay raw
 	// UTF-16LE in Git's object DB.
-	repo.WriteFile(".gitattributes", "*.u16 working-tree-encoding=UTF-16LE\n")
 	repo.Run("add", ".gitattributes")
 	repo.Run("commit", "-m", "add working-tree-encoding attribute")
 	baseWithAttr := repo.HeadSHA()
