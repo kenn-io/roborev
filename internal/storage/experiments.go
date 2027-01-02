@@ -442,6 +442,10 @@ func (db *DB) MarkExperimentAssignmentsSynced(ctx context.Context, assignments [
 	return result.RowsAffected()
 }
 
+// ErrExperimentDefinitionConflict reports a definition hash mismatch for an
+// existing experiment_id when importing an experiment definition.
+var ErrExperimentDefinitionConflict = errors.New("experiment definition conflict")
+
 func (db *DB) UpsertPulledExperimentDefinition(ctx context.Context, definition SyncableExperimentDefinition) error {
 	_, err := db.ExecContext(ctx, `
 		INSERT INTO experiment_definitions (
@@ -461,7 +465,7 @@ func (db *DB) UpsertPulledExperimentDefinition(ctx context.Context, definition S
 		return err
 	}
 	if storedHash != definition.DefinitionHash {
-		return fmt.Errorf("experiment definition conflict for %q", definition.ExperimentID)
+		return fmt.Errorf("%w for %q", ErrExperimentDefinitionConflict, definition.ExperimentID)
 	}
 	return nil
 }

@@ -257,3 +257,114 @@ func TestIntegration_SyncRelayRepairsLegacyArchiveAssociation(t *testing.T) { //
 		`SELECT (record->>'job_enqueued_at')::timestamptz FROM legacy_reviews WHERE uuid = $1`, revA.UUID).Scan(&archiveEnqueued))
 	assert.Equal(newerEnqueued, archiveEnqueued.UTC().Truncate(time.Microsecond), "legacy archive job_enqueued_at must stay aligned with repaired review")
 }
+
+func TestIntegration_ConflictingExperimentDefinitionDoesNotBlockUploads(t *testing.T) { //nolint:paralleltest // shares the PostgreSQL schema
+	assert := assert.New(t)
+	env := newIntegrationEnv(t)
+	const identity = "https://example.com/team/exp-conflict-isolation.git"
+
+	node := env.setupNode("switcher", identity, "1h")
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// Destination PostgreSQL already owns "shared-exp" with a different definition hash.
+	destMachine := uuid.New()
+	_, err := env.Pool.pool.Exec(ctx, `INSERT INTO machines (machine_id, name) VALUES ($1, 'dest')`, destMachine)
+	require.NoError(t, err)
+	require.NoError(t, env.Pool.UpsertExperimentDefinition(ctx, storage.SyncableExperimentDefinition{
+		ExperimentID:    "shared-exp",
+		DefinitionHash:  "server-hash",
+		DefinitionJSON:  `{"ratio":0.5,"variant":"server"}`,
+		FirstSeenAt:     now.Add(-time.Hour),
+		SourceMachineID: destMachine,
+	}))
+
+	// Local SQLite holds a conflicting definition for "shared-exp", a non-conflicting
+	// definition "unique-exp", assignments for both, plus a completed job, review, and comment.
+	machineID, err := node.DB.GetMachineID()
+	require.NoError(t, err)
+	job, rev := createCompletedReview(t, node.DB, node.Repo.ID, "sha-exp-conflict", "Alice", "Feature", "prompt", "Looks good.")
+	_, err = node.DB.AddCommentToJob(job.ID, "alice", "Follow-up comment")
+	require.NoError(t, err)
+
+	require.NoError(t, node.DB.UpsertPulledExperimentDefinition(ctx, storage.SyncableExperimentDefinition{
+		ExperimentID:    "shared-exp",
+		DefinitionHash:  "local-hash",
+		DefinitionJSON:  `{"ratio":0.5,"variant":"local"}`,
+		FirstSeenAt:     now,
+		SourceMachineID: machineID,
+	}))
+	require.NoError(t, node.DB.UpsertPulledExperimentDefinition(ctx, storage.SyncableExperimentDefinition{
+		ExperimentID:    "unique-exp",
+		DefinitionHash:  "unique-hash",
+		DefinitionJSON:  `{"ratio":0.25}`,
+		FirstSeenAt:     now,
+		SourceMachineID: machineID,
+	}))
+	conflictUnit := uuid.New()
+	okUnit := uuid.New()
+	sess, err := newPullSession(ctx, node.DB)
+	require.NoError(t, err)
+	defer sess.close()
+	require.NoError(t, sess.begin(ctx, false))
+	require.NoError(t, sess.upsertPulledExperimentAssignment(ctx, storage.SyncableExperimentAssignment{
+		ReviewUnitKind:      storage.ReviewUnitJob,
+		ReviewUnitUUID:      conflictUnit,
+		ExperimentID:        "shared-exp",
+		Arm:                 "experiment",
+		SubjectHash:         "subj-conflict",
+		EffectiveConfigHash: "cfg-conflict",
+		EffectiveConfigJSON: `{"agent":"test"}`,
+		AssignedAt:          now,
+		SourceMachineID:     machineID,
+	}))
+	require.NoError(t, sess.upsertPulledExperimentAssignment(ctx, storage.SyncableExperimentAssignment{
+		ReviewUnitKind:      storage.ReviewUnitJob,
+		ReviewUnitUUID:      okUnit,
+		ExperimentID:        "unique-exp",
+		Arm:                 "experiment",
+		SubjectHash:         "subj-ok",
+		EffectiveConfigHash: "cfg-ok",
+		EffectiveConfigJSON: `{"agent":"test"}`,
+		AssignedAt:          now.Add(time.Second),
+		SourceMachineID:     machineID,
+	}))
+	require.NoError(t, sess.commit(ctx))
+
+	// Simulate switching servers: mark all local rows unsynced and sync.
+	require.NoError(t, ClearAllSyncedAt(node.DB))
+	stats, err := node.Worker.SyncNow()
+	require.NoError(t, err)
+	assert.Equal(1, stats.PushedJobs)
+	assert.Equal(1, stats.PushedReviews)
+	assert.Equal(1, stats.PushedResponses)
+
+	// Server preserves its existing "shared-exp" definition and does not receive the
+	// conflicting local assignment for "shared-exp".
+	var serverHash string
+	require.NoError(t, env.Pool.pool.QueryRow(ctx,
+		`SELECT definition_hash FROM experiment_definitions WHERE experiment_id = 'shared-exp'`).Scan(&serverHash))
+	assert.Equal("server-hash", serverHash)
+
+	var conflictAssignCount int
+	require.NoError(t, env.Pool.pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM experiment_assignments WHERE review_unit_uuid = $1`, conflictUnit).Scan(&conflictAssignCount))
+	assert.Zero(conflictAssignCount, "assignments for a conflicting experiment definition must not pollute the destination experiment")
+
+	// Unrelated experiment definition, assignment, job, review, and comment all uploaded.
+	var uniqueHash string
+	require.NoError(t, env.Pool.pool.QueryRow(ctx,
+		`SELECT definition_hash FROM experiment_definitions WHERE experiment_id = 'unique-exp'`).Scan(&uniqueHash))
+	assert.Equal("unique-hash", uniqueHash)
+
+	var okAssignCount int
+	require.NoError(t, env.Pool.pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM experiment_assignments WHERE review_unit_uuid = $1`, okUnit).Scan(&okAssignCount))
+	assert.Equal(1, okAssignCount)
+
+	var revCount, commentCount int
+	require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT COUNT(*) FROM reviews WHERE uuid = $1`, rev.UUID).Scan(&revCount))
+	require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT COUNT(*) FROM responses WHERE job_uuid = $1`, job.UUID).Scan(&commentCount))
+	assert.Equal(1, revCount)
+	assert.Equal(1, commentCount)
+}
