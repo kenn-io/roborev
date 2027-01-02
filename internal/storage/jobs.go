@@ -1558,7 +1558,7 @@ func copySourceComments(ctx context.Context, conn *sql.Conn, jobID int64, machin
 			SELECT id, responder, response, source, created_at FROM responses
 			WHERE (job_id = ? OR commit_id = ? OR commit_id = (SELECT id FROM commits WHERE repo_id = ? AND sha = ?))
 			AND responder NOT LIKE 'roborev-%'
-			ORDER BY created_at, id`, source.JobID, commitID, job.RepoID, sha)
+			ORDER BY `+SqliteNormalizedTimestampExpr("created_at")+` ASC, id ASC`, source.JobID, commitID, job.RepoID, sha)
 		if err != nil {
 			return fmt.Errorf("read comments of compact source %d: %w", source.JobID, err)
 		}

@@ -1,11 +1,12 @@
 package storage
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 	"uuid"
@@ -668,7 +669,7 @@ func (db *DB) GetCommentsForCommit(commitID int64) ([]Response, error) {
 		SELECT id, commit_id, job_id, responder, response, source, created_at, uuid
 		FROM responses
 		WHERE commit_id = ?
-		ORDER BY created_at ASC
+		ORDER BY `+SqliteNormalizedTimestampExpr("created_at")+` ASC, id ASC
 	`, commitID)
 	if err != nil {
 		return nil, err
@@ -706,7 +707,7 @@ func (db *DB) GetCommentsForJob(jobID int64) ([]Response, error) {
 		SELECT id, commit_id, job_id, responder, response, source, created_at, uuid
 		FROM responses
 		WHERE job_id = ?
-		ORDER BY created_at ASC
+		ORDER BY `+SqliteNormalizedTimestampExpr("created_at")+` ASC, id ASC
 	`, jobID)
 	if err != nil {
 		return nil, err
@@ -789,8 +790,11 @@ func MergeResponses(primary, extra []Response) []Response {
 			primary = append(primary, r)
 		}
 	}
-	sort.Slice(primary, func(i, j int) bool {
-		return primary[i].CreatedAt.Before(primary[j].CreatedAt)
+	slices.SortFunc(primary, func(a, b Response) int {
+		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
 	})
 	return primary
 }

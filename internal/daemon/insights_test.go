@@ -629,3 +629,89 @@ func TestInsightsLinkedWorktreeGuidelines(t *testing.T) {
 	assert.Contains(t, insights.Prompt, "Linked disk rule")
 	assert.NotContains(t, insights.Prompt, "Main disk rule")
 }
+
+func TestInsightsIncludesCommitComments(t *testing.T) {
+	assert := assert.New(t)
+	server, db, tmpDir := newTestServer(t)
+	repo, err := db.GetOrCreateRepo(filepath.Join(tmpDir, "repo"))
+	require.NoError(t, err)
+	since := time.Now().Add(-24 * time.Hour)
+
+	// Regular commit review with both commit-scoped and job-scoped comments.
+	commitSHA := "1111111111111111111111111111111111111111"
+	regular := enqueueCompletedInsightsReviewJob(t, db, repo.ID, commitSHA, "main", storage.JobTypeReview, failingInsightsOutput("Regular finding"))
+	require.NotNil(t, regular.CommitID)
+	_, err = db.AddComment(*regular.CommitID, "dev", "False positive on commit")
+	require.NoError(t, err)
+	_, err = db.AddCommentWithSource(*regular.CommitID, "remote", "Untrusted commit note", storage.ResponseSourceRemoteBrowser)
+	require.NoError(t, err)
+	_, err = db.AddCommentToJob(regular.ID, "dev", "Follow-up on job")
+	require.NoError(t, err)
+
+	// Single-commit synthesis job (commit_id NULL, SHA-like git_ref) with a commit comment.
+	panelSHA := "2222222222222222222222222222222222222222"
+	panelCommit, err := db.GetOrCreateCommit(repo.ID, panelSHA, "Author", "Subject", time.Now())
+	require.NoError(t, err)
+	_, err = db.AddComment(panelCommit.ID, "dev", "Panel commit note")
+	require.NoError(t, err)
+	panelRun := uuid.New()
+	panelParent, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID: repo.ID, GitRef: panelSHA, Branch: "main", Agent: "test",
+		JobType: storage.JobTypeSynthesis, PanelRunUUID: &panelRun,
+		PanelRole: storage.PanelRoleSynthesis, PanelName: "default",
+	})
+	require.NoError(t, err)
+	claimed, err := db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.Equal(t, panelParent.ID, claimed.ID)
+	require.NoError(t, testutil.CompleteReviewFixture(db, panelParent.ID, "test", "prompt", failingInsightsOutput("Panel finding")))
+
+	// Single-commit synthesis job whose SHA has no commits row must not error.
+	orphanRun := uuid.New()
+	orphanParent, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID: repo.ID, GitRef: "3333333333333333333333333333333333333333", Branch: "main", Agent: "test",
+		JobType: storage.JobTypeSynthesis, PanelRunUUID: &orphanRun,
+		PanelRole: storage.PanelRoleSynthesis, PanelName: "default",
+	})
+	require.NoError(t, err)
+	claimed, err = db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.Equal(t, orphanParent.ID, claimed.ID)
+	require.NoError(t, testutil.CompleteReviewFixture(db, orphanParent.ID, "test", "prompt", failingInsightsOutput("Orphan finding")))
+
+	// Dirty review sharing the regular commit's base commit_id must NOT inherit commit comments.
+	dirtyJob, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID: repo.ID, CommitID: *regular.CommitID, GitRef: "dirty", Branch: "main", Agent: "test",
+		JobType: storage.JobTypeDirty, DiffContent: "diff --git a/x b/x\n+change\n",
+	})
+	require.NoError(t, err)
+	claimed, err = db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.Equal(t, dirtyJob.ID, claimed.ID)
+	require.NoError(t, testutil.CompleteReviewFixture(db, dirtyJob.ID, "test", "prompt", failingInsightsOutput("Dirty finding")))
+
+	reviews, err := server.fetchInsightsReviews(&storage.CheckoutHistory{CheckoutID: repo.ID, RepoIDs: []int64{repo.ID}}, "main", since, time.Now().Add(time.Hour))
+	require.NoError(t, err)
+
+	byJob := make(map[int64]prompt.InsightsReview, len(reviews))
+	for _, r := range reviews {
+		byJob[r.JobID] = r
+	}
+
+	require.Contains(t, byJob, regular.ID)
+	var regularTexts []string
+	for _, r := range byJob[regular.ID].Responses {
+		regularTexts = append(regularTexts, r.Response)
+	}
+	assert.Equal([]string{"False positive on commit", "Follow-up on job"}, regularTexts)
+
+	require.Contains(t, byJob, panelParent.ID)
+	require.Len(t, byJob[panelParent.ID].Responses, 1)
+	assert.Equal("Panel commit note", byJob[panelParent.ID].Responses[0].Response)
+
+	require.Contains(t, byJob, orphanParent.ID)
+	assert.Empty(byJob[orphanParent.ID].Responses)
+
+	require.Contains(t, byJob, dirtyJob.ID)
+	assert.Empty(byJob[dirtyJob.ID].Responses)
+}

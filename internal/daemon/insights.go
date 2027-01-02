@@ -111,7 +111,7 @@ func (s *Server) fetchInsightsReviews(
 		if review.Job.IsSynthesisJob() && job.PanelSummary != nil {
 			entry.PanelMembers = job.PanelSummary.MembersTotal
 		}
-		responses, err := s.db.GetCommentsForJob(job.ID)
+		responses, err := s.insightsCommentsForJob(review.Job, history.RepoIDs)
 		if err != nil {
 			return nil, fmt.Errorf("get comments for job %d: %w", job.ID, err)
 		}
@@ -120,6 +120,59 @@ func (s *Server) fetchInsightsReviews(
 	}
 
 	return reviews, nil
+}
+
+func (s *Server) insightsCommentsForJob(job *storage.ReviewJob, historyRepoIDs []int64) ([]storage.Response, error) {
+	responses, err := s.db.GetCommentsForJob(job.ID)
+	if err != nil {
+		return nil, err
+	}
+	commitID, fallbackSHA := job.LegacyCommentLookupTarget()
+	if commitID == 0 && fallbackSHA == "" {
+		return responses, nil
+	}
+
+	var legacy []storage.Response
+	if commitID > 0 {
+		commitResponses, err := s.db.GetCommentsForCommit(commitID)
+		if err != nil {
+			return nil, err
+		}
+		legacy = append(legacy, commitResponses...)
+		if len(historyRepoIDs) > 1 {
+			if commit, err := s.db.GetCommitByID(commitID); err == nil {
+				fallbackSHA = commit.SHA
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
+		}
+	}
+
+	if fallbackSHA != "" {
+		repoIDs := historyRepoIDs
+		if len(repoIDs) == 0 {
+			repoIDs = []int64{job.RepoID}
+		}
+		for _, repoID := range repoIDs {
+			commit, err := s.db.GetCommitByRepoAndSHA(repoID, fallbackSHA)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if commit.ID == commitID {
+				continue
+			}
+			commitResponses, err := s.db.GetCommentsForCommit(commit.ID)
+			if err != nil {
+				return nil, err
+			}
+			legacy = append(legacy, commitResponses...)
+		}
+	}
+
+	return storage.MergeResponses(responses, legacy), nil
 }
 
 // fetchPriorInsightsWithBudget walks completed insights runs for repoRoot

@@ -1477,3 +1477,137 @@ func TestHandleAddCommentRefErrors(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "look up review")
 	assert.Empty(t, events)
 }
+
+func TestHandleAddCommentBranchRangeReview(t *testing.T) {
+	t.Run("comments on branch range review shown by job show", func(t *testing.T) {
+		server, db, dir := newTestServer(t)
+		path := filepath.Join(dir, "repo")
+		repo, err := db.GetOrCreateRepo(path)
+		require.NoError(t, err)
+
+		base := "1111111111111111111111111111111111111111"
+		head := "2222222222222222222222222222222222222222"
+		rangeJob, err := db.EnqueueJob(storage.EnqueueOpts{
+			RepoID:  repo.ID,
+			GitRef:  base + ".." + head,
+			Agent:   "test",
+			JobType: storage.JobTypeRange,
+		})
+		require.NoError(t, err)
+		claimed, err := db.ClaimJob("worker-1")
+		require.NoError(t, err)
+		require.Equal(t, rangeJob.ID, claimed.ID)
+		require.NoError(t, testutil.CompleteReviewFixture(db, rangeJob.ID, "test", "prompt", "FAIL: finding"))
+
+		// Auto-design range review must not hijack the comment lookup.
+		autoJob, err := db.EnqueueJob(storage.EnqueueOpts{
+			RepoID:  repo.ID,
+			GitRef:  base + ".." + head,
+			Agent:   "test",
+			JobType: storage.JobTypeRange,
+			Source:  storage.JobSourceAutoDesign,
+		})
+		require.NoError(t, err)
+		claimed, err = db.ClaimJob("worker-1")
+		require.NoError(t, err)
+		require.Equal(t, autoJob.ID, claimed.ID)
+		require.NoError(t, testutil.CompleteReviewFixture(db, autoJob.ID, "test", "prompt", "FAIL: auto"))
+
+		shown, err := server.humaGetReview(t.Context(), &daemonapi.GetReviewInput{
+			JobID: -1, SHA: head, Repo: path, RangeFallback: true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, rangeJob.ID, shown.Body.JobID)
+
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/comment", map[string]string{
+			"sha": head, "repo_path": path, "commenter": "reviewer", "comment": "false alarm",
+		}))
+		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+
+		comments, err := db.GetCommentsForJob(rangeJob.ID)
+		require.NoError(t, err)
+		require.Len(t, comments, 1)
+		assert.Equal(t, "false alarm", comments[0].Response)
+
+		autoComments, err := db.GetCommentsForJob(autoJob.ID)
+		require.NoError(t, err)
+		assert.Empty(t, autoComments)
+	})
+
+	t.Run("exact commit review takes precedence over range review", func(t *testing.T) {
+		server, db, dir := newTestServer(t)
+		path := filepath.Join(dir, "repo")
+		repo, err := db.GetOrCreateRepo(path)
+		require.NoError(t, err)
+
+		base := "1111111111111111111111111111111111111111"
+		head := "2222222222222222222222222222222222222222"
+		exactJob := createTestJob(t, db, path, head, "test")
+		claimed, err := db.ClaimJob("worker-1")
+		require.NoError(t, err)
+		require.Equal(t, exactJob.ID, claimed.ID)
+		require.NoError(t, testutil.CompleteReviewFixture(db, exactJob.ID, "test", "prompt", "exact"))
+
+		rangeJob, err := db.EnqueueJob(storage.EnqueueOpts{
+			RepoID:  repo.ID,
+			GitRef:  base + ".." + head,
+			Agent:   "test",
+			JobType: storage.JobTypeRange,
+		})
+		require.NoError(t, err)
+		claimed, err = db.ClaimJob("worker-1")
+		require.NoError(t, err)
+		require.Equal(t, rangeJob.ID, claimed.ID)
+		require.NoError(t, testutil.CompleteReviewFixture(db, rangeJob.ID, "test", "prompt", "range"))
+
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/comment", map[string]string{
+			"sha": head, "repo_path": path, "commenter": "reviewer", "comment": "on exact",
+		}))
+		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+
+		exactComments, err := db.GetCommentsForJob(exactJob.ID)
+		require.NoError(t, err)
+		require.Len(t, exactComments, 1)
+		assert.Equal(t, "on exact", exactComments[0].Response)
+
+		rangeComments, err := db.GetCommentsForJob(rangeJob.ID)
+		require.NoError(t, err)
+		assert.Empty(t, rangeComments)
+	})
+
+	t.Run("range review in second checkout with shared identity", func(t *testing.T) {
+		server, db, dir := newTestServer(t)
+		localPath := filepath.Join(dir, "local")
+		peerPath := filepath.Join(dir, "peer")
+		localRepo, err := db.GetOrCreateRepo(localPath)
+		require.NoError(t, err)
+		peerRepo, err := db.GetOrCreateRepo(peerPath)
+		require.NoError(t, err)
+		require.NoError(t, pgsync.SetRepoIdentity(db, localRepo.ID, "https://example.invalid/team/branch-repo.git"))
+		require.NoError(t, pgsync.SetRepoIdentity(db, peerRepo.ID, "https://example.invalid/team/branch-repo.git"))
+
+		base := "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111"
+		head := "bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222"
+		rangeJob, err := db.EnqueueJob(storage.EnqueueOpts{
+			RepoID:  peerRepo.ID,
+			GitRef:  base + ".." + head,
+			Agent:   "test",
+			JobType: storage.JobTypeRange,
+		})
+		require.NoError(t, err)
+		claimed, err := db.ClaimJob("worker-1")
+		require.NoError(t, err)
+		require.Equal(t, rangeJob.ID, claimed.ID)
+		require.NoError(t, testutil.CompleteReviewFixture(db, rangeJob.ID, "test", "prompt", "peer branch review"))
+
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/comment", map[string]string{
+			"sha": head, "repo_path": localPath, "commenter": "reviewer", "comment": "cross-checkout note",
+		}))
+		require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+
+		comments, err := db.GetCommentsForJob(rangeJob.ID)
+		require.NoError(t, err)
+		require.Len(t, comments, 1)
+		assert.Equal(t, "cross-checkout note", comments[0].Response)
+	})
+}

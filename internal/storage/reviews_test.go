@@ -295,6 +295,69 @@ func TestGetAllCommentsForJob(t *testing.T) {
 	})
 }
 
+func TestCommentsOrderedByUTCInstant(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	_, commit, job := createJobChain(t, db, "/tmp/tz-repo", "abc1234")
+	machineID, err := db.GetMachineID()
+	require.NoError(t, err)
+
+	insert := func(jobID, commitID any, responder, text, createdAt string) {
+		t.Helper()
+		_, err := db.ExecContext(t.Context(),
+			`INSERT INTO responses (job_id, commit_id, responder, response, uuid, source_machine_id, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			jobID, commitID, responder, text, uuid.New(), machineID, createdAt,
+		)
+		require.NoError(t, err)
+	}
+
+	// Same-day travel west (New York -> Los Angeles), bare UTC timestamp in between,
+	// autumn DST fallback, and equal-instant tie-break by id ASC.
+	entries := []struct {
+		text      string
+		createdAt string
+	}{
+		{"1-ny", "2026-06-15T09:23:00-04:00"},       // 13:23:00Z
+		{"2-utc-bare", "2026-06-15 13:23:30"},       // 13:23:30Z
+		{"3-la-tie-a", "2026-06-15T06:24:00-07:00"}, // 13:24:00Z (lexical < 09:23)
+		{"4-la-tie-b", "2026-06-15T13:24:00Z"},      // 13:24:00Z (same instant, higher id)
+		{"5-dst-edt", "2026-11-01T01:30:00-04:00"},  // 05:30:00Z
+		{"6-dst-est", "2026-11-01T01:15:00-05:00"},  // 06:15:00Z (lexical < 01:30)
+	}
+	want := []string{"1-ny", "2-utc-bare", "3-la-tie-a", "4-la-tie-b", "5-dst-edt", "6-dst-est"}
+
+	for _, e := range entries {
+		insert(job.ID, nil, "alice", e.text, e.createdAt)
+		insert(nil, commit.ID, "bob", e.text, e.createdAt)
+	}
+
+	texts := func(rs []Response) []string {
+		out := make([]string, len(rs))
+		for i, r := range rs {
+			out[i] = r.Response
+		}
+		return out
+	}
+
+	jobComments, err := db.GetCommentsForJob(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, want, texts(jobComments))
+
+	commitComments, err := db.GetCommentsForCommit(commit.ID)
+	require.NoError(t, err)
+	assert.Equal(t, want, texts(commitComments))
+
+	merged := MergeResponses(
+		[]Response{{ID: 20, Response: "later", CreatedAt: ParseSQLiteTime("2026-06-15T06:24:00-07:00")}},
+		[]Response{
+			{ID: 10, Response: "earlier", CreatedAt: ParseSQLiteTime("2026-06-15T09:23:00-04:00")},
+			{ID: 15, Response: "tie-first", CreatedAt: ParseSQLiteTime("2026-06-15T13:24:00Z")},
+		},
+	)
+	assert.Equal(t, []string{"earlier", "tie-first", "later"}, texts(merged))
+}
+
 func TestGetJobsWithReviewsByIDs(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
