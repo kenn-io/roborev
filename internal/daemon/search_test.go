@@ -576,14 +576,16 @@ func TestSearchLifecycleSerializesOverlappingStartAndStop(t *testing.T) {
 }
 
 func TestRerunWakesSearchReconcilerToDropTheDeletedReview(t *testing.T) {
-	server, db, tmpDir := newTestServer(t)
+	server, db, _ := newTestServer(t)
 	reconciler := newRecordingSearchReconciler()
 	server.searchReconciler = reconciler
-	repo, err := db.GetOrCreateRepo(tmpDir)
+	gitRepo := testutil.NewTestRepoWithCommit(t)
+	sha := gitRepo.HeadSHA()
+	repo, err := db.GetOrCreateRepo(gitRepo.Path())
 	require.NoError(t, err)
-	commit, err := db.GetOrCreateCommit(repo.ID, "rerun-search", "Author", "Subject", time.Now())
+	commit, err := db.GetOrCreateCommit(repo.ID, sha, "Author", "Subject", time.Now())
 	require.NoError(t, err)
-	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: "rerun-search", Agent: "test"})
+	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, CommitID: commit.ID, GitRef: sha, Agent: "test"})
 	require.NoError(t, err)
 	_, err = db.ClaimJob("worker-1")
 	require.NoError(t, err)

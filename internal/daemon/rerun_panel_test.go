@@ -409,9 +409,11 @@ func TestRerunPanelRejectsStaleWorktrees(t *testing.T) {
 func TestRerunSynthesisCreatesNewRun(t *testing.T) {
 	assert := assert.New(t)
 	server, db, _ := newTestServer(t)
-	repo, err := db.GetOrCreateRepo(t.TempDir())
+	gitRepo := testutil.NewTestRepoWithCommit(t)
+	sha := gitRepo.HeadSHA()
+	repo, err := db.GetOrCreateRepo(gitRepo.Path())
 	require.NoError(t, err)
-	commit, err := db.GetOrCreateCommit(repo.ID, "abc123", "A", "S", time.Now())
+	commit, err := db.GetOrCreateCommit(repo.ID, sha, "A", "S", time.Now())
 	require.NoError(t, err)
 
 	// Distinct resolved fields per member so the clone assertions below would
@@ -423,7 +425,7 @@ func TestRerunSynthesisCreatesNewRun(t *testing.T) {
 		return storage.EnqueueOpts{
 			RepoID:                repo.ID,
 			CommitID:              commit.ID,
-			GitRef:                "abc123",
+			GitRef:                sha,
 			Branch:                "feature/panel",
 			Agent:                 agent,
 			Model:                 model,
@@ -446,7 +448,7 @@ func TestRerunSynthesisCreatesNewRun(t *testing.T) {
 	srcMembers[0].BackupAgent = "backup-a"
 	srcMembers[0].BackupModel = "backup-model-a"
 	srcSynth := storage.EnqueueOpts{
-		RepoID: repo.ID, CommitID: commit.ID, GitRef: "abc123",
+		RepoID: repo.ID, CommitID: commit.ID, GitRef: sha,
 		Branch: "feature/panel", Agent: "synth-agent", PanelRunUUID: &oldUUID,
 		PanelRole: storage.PanelRoleSynthesis, PanelName: "panel",
 		JobType: storage.JobTypeSynthesis, CheckLogLabel: "experiment/run",
@@ -588,12 +590,15 @@ func TestRerunPanelPreservesStoredPrompt(t *testing.T) {
 func TestRerunPanelClearsPrebuiltReviewPrompt(t *testing.T) {
 	assert := assert.New(t)
 	server, db, _ := newTestServer(t)
-	repo, err := db.GetOrCreateRepo(t.TempDir())
+	gitRepo := testutil.NewTestRepoWithCommit(t)
+	base := gitRepo.HeadSHA()
+	head := gitRepo.CommitFile("next.txt", "next\n", "second")
+	repo, err := db.GetOrCreateRepo(gitRepo.Path())
 	require.NoError(t, err)
 
 	const prompt = "prebuilt CI prompt with PR context"
 	members, synth := panelRunOpts(storage.EnqueueOpts{
-		RepoID: repo.ID, GitRef: "base..head", Agent: "test", PanelName: "ci",
+		RepoID: repo.ID, GitRef: base + ".." + head, Agent: "test", PanelName: "ci",
 	}, 1)
 	members[0].JobType = storage.JobTypeRange
 	members[0].Prompt, members[0].PromptPrebuilt = prompt, true
@@ -609,11 +614,13 @@ func TestRerunPanelClearsPrebuiltReviewPrompt(t *testing.T) {
 func TestRerunPanelPreservesSynthesisBackup(t *testing.T) {
 	assert := assert.New(t)
 	server, db, _ := newTestServer(t)
-	repo, err := db.GetOrCreateRepo(t.TempDir())
+	gitRepo := testutil.NewTestRepoWithCommit(t)
+	sha := gitRepo.HeadSHA()
+	repo, err := db.GetOrCreateRepo(gitRepo.Path())
 	require.NoError(t, err)
 
 	members, synth := panelRunOpts(storage.EnqueueOpts{
-		RepoID: repo.ID, GitRef: "abc123", Agent: "test", PanelName: "p",
+		RepoID: repo.ID, GitRef: sha, Agent: "test", PanelName: "p",
 	}, 1)
 	synth.Agent, synth.BackupAgent, synth.BackupModel = "primary", "backup", "backup-model"
 	synth.PanelMemberConfigJSON = `{"acp":{"primary":{"command":"frozen-primary"}}}`
@@ -743,14 +750,16 @@ func TestRerunPanelPreservesTarget(t *testing.T) {
 	t.Run("single_commit", func(t *testing.T) {
 		assert := assert.New(t)
 		server, db, _ := newTestServer(t)
-		repo, err := db.GetOrCreateRepo(t.TempDir())
+		gitRepo := testutil.NewTestRepoWithCommit(t)
+		sha := gitRepo.HeadSHA()
+		repo, err := db.GetOrCreateRepo(gitRepo.Path())
 		require.NoError(t, err)
-		commit, err := db.GetOrCreateCommit(repo.ID, "abc123", "A", "S", time.Now())
+		commit, err := db.GetOrCreateCommit(repo.ID, sha, "A", "S", time.Now())
 		require.NoError(t, err)
 
 		const patchID = "patch-abc"
 		members, synth := panelRunOpts(storage.EnqueueOpts{
-			RepoID: repo.ID, CommitID: commit.ID, GitRef: "abc123",
+			RepoID: repo.ID, CommitID: commit.ID, GitRef: sha,
 			PatchID: patchID, JobType: storage.JobTypeReview, Agent: "test", PanelName: "p",
 		}, 2)
 		_, synthJob, err := db.EnqueuePanelRun(members, synth)
@@ -761,7 +770,7 @@ func TestRerunPanelPreservesTarget(t *testing.T) {
 		for _, m := range newMembers {
 			assert.Equal(commit.ID, m.CommitIDValue(), "commit id copied to rerun member")
 			assert.Equal(patchID, m.PatchID, "patch id copied to rerun member")
-			assert.Equal("abc123", m.GitRef)
+			assert.Equal(sha, m.GitRef)
 			gotDiff, err := db.GetJobDiffContent(m.ID)
 			require.NoError(t, err)
 			assert.Empty(gotDiff, "single-commit members carry no diff")

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json/v2"
 	"errors"
@@ -113,7 +114,7 @@ func applyExperimentJobPlan(opts *storage.EnqueueOpts, plan reviewplan.Experimen
 // the synthesis row into fresh queued jobs under a new panel_run_uuid, leaving
 // the original run intact as history. EnqueuePanelRun re-blocks the new
 // synthesis until the new members finish.
-func (s *Server) rerunPanelRun(job *storage.ReviewJob, requestID uuid.UUID) (*daemonapi.RerunJobOutput, error) {
+func (s *Server) rerunPanelRun(ctx context.Context, job *storage.ReviewJob, requestID uuid.UUID) (*daemonapi.RerunJobOutput, error) {
 	// Require the same terminal states as ReenqueueJob so a queued/running
 	// synthesis cannot be rerun into a second active run alongside the original.
 	if !cipoll.IsRerunnableStatus(job.Status) {
@@ -158,6 +159,11 @@ func (s *Server) rerunPanelRun(job *storage.ReviewJob, requestID uuid.UUID) (*da
 	if err != nil {
 		return nil, huma.Error500InternalServerError(
 			fmt.Sprintf("resolve panel rerun source: %v", err))
+	}
+	if source != storage.JobSourceCI && source != storage.JobSourceCIBranch {
+		if err := validateRerunTarget(ctx, &members[0]); err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
 	}
 
 	runUUID := uuid.New()

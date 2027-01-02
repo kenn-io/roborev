@@ -2670,6 +2670,46 @@ func (s *Server) missingCheckout(repoID int64) (bool, error) {
 	return false, err
 }
 
+// validateRerunTarget verifies that the commit (or both ends of a range) a
+// local commit-based review targets still exists in Git before a rerun deletes
+// the existing review.
+func validateRerunTarget(ctx context.Context, job *storage.ReviewJob) error {
+	ref := strings.TrimSpace(job.GitRef)
+	if ref == "" || ref == "dirty" || job.IsDirtyJob() || job.UsesStoredPrompt() ||
+		job.Source == storage.JobSourceReviewPrompt || job.IsCIReview() {
+		return nil
+	}
+	repoPath := job.RepoPath
+	if job.WorktreePath != "" {
+		if valid := daemonapi.ValidatedWorktreePath(job.WorktreePath, job.RepoPath); valid != "" {
+			repoPath = valid
+		}
+	}
+	resolve := func(r string) (string, error) {
+		if git.IsEmptyTree(r) {
+			return git.ResolveSHACtx(ctx, repoPath, r)
+		}
+		return git.ResolveCommitCtx(ctx, repoPath, r)
+	}
+	if start, end, ok := git.ParseRange(ref); ok {
+		end = strings.TrimPrefix(end, ".")
+		if start == "" || end == "" {
+			return fmt.Errorf("invalid commit range %q", ref)
+		}
+		if _, err := git.ResolveRangeStart(ctx, repoPath, start, resolve); err != nil {
+			return fmt.Errorf("commit %s from range %s is not in this repository", git.ShortRef(start), git.ShortRef(ref))
+		}
+		if _, err := git.ResolveCommitCtx(ctx, repoPath, end); err != nil {
+			return fmt.Errorf("commit %s from range %s is not in this repository", git.ShortRef(end), git.ShortRef(ref))
+		}
+		return nil
+	}
+	if _, err := git.ResolveCommitCtx(ctx, repoPath, ref); err != nil {
+		return fmt.Errorf("commit %s is not in this repository", git.ShortRef(ref))
+	}
+	return nil
+}
+
 func (s *Server) humaRerunJob(
 	ctx context.Context, input *daemonapi.RerunJobInput,
 ) (*daemonapi.RerunJobOutput, error) {
@@ -2744,12 +2784,15 @@ func (s *Server) humaRerunJob(
 				"panel synthesis jobs cannot change agents on rerun",
 			)
 		}
-		return s.rerunPanelRun(job, requestID)
+		return s.rerunPanelRun(ctx, job, requestID)
 	}
 	if job.PanelRole == storage.PanelRoleMember {
 		return nil, huma.Error400BadRequest(
 			"panel members cannot be rerun directly; rerun the panel synthesis job",
 		)
+	}
+	if !cipoll.IsRerunnableStatus(job.Status) {
+		return nil, huma.Error404NotFound("job not found or not rerunnable")
 	}
 
 	jobUUID := uuid.Nil()
@@ -2766,6 +2809,9 @@ func (s *Server) humaRerunJob(
 		ctx, job, s.configWatcher.Config(), assignment, selectedAgent,
 	)
 	if err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
+	if err := validateRerunTarget(ctx, job); err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
 	if job.Source == storage.JobSourceScheduled && job.AnalysisType != "" {
