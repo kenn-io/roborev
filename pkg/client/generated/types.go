@@ -5677,6 +5677,19 @@ type SyncPendingCounts struct {
 	Reviews  int64 `json:"reviews"`
 }
 
+type SyncPushAllPreviewOutputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema                *string `json:"$schema,omitempty"`
+	Comments              int64   `json:"comments"`
+	Enabled               bool    `json:"enabled"`
+	ExperimentAssignments int64   `json:"experiment_assignments"`
+	ExperimentDefinitions int64   `json:"experiment_definitions"`
+	Jobs                  int64   `json:"jobs"`
+	OtherMachines         int64   `json:"other_machines"`
+	Reviews               int64   `json:"reviews"`
+	TotalRows             int64   `json:"total_rows"`
+}
+
 type SyncStatusOutputBody struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema            *string           `json:"$schema,omitempty"`

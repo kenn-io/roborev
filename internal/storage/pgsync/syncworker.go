@@ -487,6 +487,27 @@ func (w *SyncWorker) SyncNow() (*SyncStats, error) {
 // SyncNowWithProgress is like SyncNow but calls progressFn after each batch.
 // If not connected, attempts to connect first.
 func (w *SyncWorker) SyncNowWithProgress(parent context.Context, progressFn func(SyncProgress) bool) (*SyncStats, error) {
+	return w.syncNowWithProgress(parent, progressFn, false)
+}
+
+// PushAllCachedWithProgress explicitly uploads this machine's pending history
+// and all unsynced cached history from other machines, then runs a pull pass so
+// any non-owner conflicts converge to PostgreSQL's authoritative records.
+func (w *SyncWorker) PushAllCachedWithProgress(parent context.Context, progressFn func(SyncProgress) bool) (*SyncStats, error) {
+	return w.syncNowWithProgress(parent, progressFn, true)
+}
+
+// CrossMachinePushPreview reports how many unsynced rows from other machines
+// would be uploaded by PushAllCachedWithProgress.
+func (w *SyncWorker) CrossMachinePushPreview(ctx context.Context) (*CrossMachinePushPreview, error) {
+	machineID, err := w.db.GetMachineID()
+	if err != nil {
+		return nil, fmt.Errorf("get machine ID: %w", err)
+	}
+	return GetCrossMachinePushPreview(ctx, w.db, machineID)
+}
+
+func (w *SyncWorker) syncNowWithProgress(parent context.Context, progressFn func(SyncProgress) bool, includeOtherMachines bool) (*SyncStats, error) {
 	w.mu.Lock()
 	if !w.running {
 		w.mu.Unlock()
@@ -550,11 +571,21 @@ func (w *SyncWorker) SyncNowWithProgress(parent context.Context, progressFn func
 	// Cap at 20 batches (500 items at 25/batch) to prevent infinite push loops
 	// if new jobs keep arriving during sync.
 	batchNum := 0
-	cur := pushCursor{comment: w.resumeComments, unsentJobs: make(map[int64]JobSyncMark), unsentReviews: make(map[int64]string)}
+	cur := pushCursor{
+		comment:              w.resumeComments,
+		includeOtherMachines: includeOtherMachines,
+		unsentJobs:           make(map[int64]JobSyncMark),
+		unsentReviews:        make(map[int64]string),
+	}
+	if includeOtherMachines {
+		cur.comment = 0
+	}
 	resumedComments := cur.comment != 0
-	w.resumeComments = 0
+	if !includeOtherMachines {
+		w.resumeComments = 0
+	}
 	batchLimit := maxPushBatches
-	for batchNum < batchLimit {
+	for includeOtherMachines || batchNum < batchLimit {
 		prevJob, prevReview, prevComment, prevRefused := cur.job, cur.reviewJob, cur.comment, len(cur.refusedComments)
 		pushed, err := w.pushChangesWithStats(ctx, pool, &cur)
 		if parent.Err() != nil {
@@ -583,7 +614,7 @@ func (w *SyncWorker) SyncNowWithProgress(parent context.Context, progressFn func
 			break
 		}
 		batchNum++
-		if batchNum == batchLimit && !cur.commentsStarted && !reportableSyncError(w.passError) {
+		if !includeOtherMachines && batchNum == batchLimit && !cur.commentsStarted && !reportableSyncError(w.passError) {
 			// Give comments a bounded scan even when jobs fill the push budget.
 			cur.commentsStarted = true
 			cur.reviewJob = math.MaxInt64 // Leave remaining reviews for the next sync.
@@ -626,11 +657,11 @@ func (w *SyncWorker) SyncNowWithProgress(parent context.Context, progressFn func
 		if err != nil {
 			return nil, fmt.Errorf("push: check remaining uploads: %w", err)
 		}
-		if batchNum >= maxPushBatches && stats.UploadsRemaining {
+		if !includeOtherMachines && batchNum >= maxPushBatches && stats.UploadsRemaining {
 			w.resumeComments = cur.comment
 		}
 	}
-	if batchNum == batchLimit {
+	if !includeOtherMachines && batchNum == batchLimit {
 		log.Printf("Sync: reached max push batches (%d), proceeding to pull", batchLimit)
 	}
 
@@ -1209,6 +1240,7 @@ type pushCursor struct {
 	acknowledged          int
 	comment               int64
 	commentsStarted       bool
+	includeOtherMachines  bool
 	refusedComments       map[int64]struct{}
 	refusedExperimentDefs map[string]struct{}
 	assignmentCursor      *storage.ExperimentAssignmentCursor
@@ -1239,7 +1271,12 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	if err != nil {
 		return stats, fmt.Errorf("get machine ID: %w", err)
 	}
-	definitions, err := w.db.GetExperimentDefinitionsToSync(machineID)
+	var definitions []storage.SyncableExperimentDefinition
+	if cur.includeOtherMachines {
+		definitions, err = w.db.GetAllExperimentDefinitionsToSync()
+	} else {
+		definitions, err = w.db.GetExperimentDefinitionsToSync(machineID)
+	}
 	if err != nil {
 		return stats, fmt.Errorf("get experiment definitions to sync: %w", err)
 	}
@@ -1269,7 +1306,11 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	// Push jobs - need to resolve repo/commit IDs first, then batch insert
 	var jobs []SyncableJob
 	if !cur.commentsStarted {
-		jobs, err = jobsToSync(w.db, machineID, cur.job, syncBatchSize)
+		if cur.includeOtherMachines {
+			jobs, err = jobsToSyncAllMachines(w.db, machineID, cur.job, syncBatchSize)
+		} else {
+			jobs, err = jobsToSync(w.db, machineID, cur.job, syncBatchSize)
+		}
 		if err != nil {
 			return stats, fmt.Errorf("get jobs to sync: %w", err)
 		}
@@ -1285,7 +1326,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	}
 	if len(jobs) > 0 {
 		cur.job = jobs[len(jobs)-1].ID
-		preparedJobs := w.prepareJobs(ctx, pool, cur, jobs)
+		preparedJobs := w.prepareJobs(ctx, pool, cur, machineID, jobs)
 
 		// Batch insert jobs
 		if len(preparedJobs) > 0 {
@@ -1328,7 +1369,12 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	if len(jobs) == syncBatchSize {
 		throughJobID = cur.job
 	}
-	reviews, err := reviewsToSync(w.db, machineID, cur.reviewJob, throughJobID, syncBatchSize)
+	var reviews []SyncableReview
+	if cur.includeOtherMachines {
+		reviews, err = reviewsToSyncAllMachines(w.db, machineID, cur.reviewJob, throughJobID, syncBatchSize)
+	} else {
+		reviews, err = reviewsToSync(w.db, machineID, cur.reviewJob, throughJobID, syncBatchSize)
+	}
 	if err != nil {
 		return stats, fmt.Errorf("get reviews to sync: %w", err)
 	}
@@ -1340,7 +1386,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		}
 	}
 	if len(reviews) > 0 {
-		success, err := pool.BatchUpsertReviews(ctx, reviews)
+		success, err := pool.batchUpsertReviewsWithPusher(ctx, reviews, machineID)
 		if err != nil {
 			return stats, fmt.Errorf("batch upsert reviews: %w", &syncSourceError{err})
 		}
@@ -1371,7 +1417,12 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	}
 	cur.commentsStarted = true
 
-	rows, err := commentsToSync(w.db, machineID, cur.comment, syncBatchSize)
+	var rows []SyncableResponse
+	if cur.includeOtherMachines {
+		rows, err = commentsToSyncAllMachines(w.db, cur.comment, syncBatchSize)
+	} else {
+		rows, err = commentsToSync(w.db, machineID, cur.comment, syncBatchSize)
+	}
 	if err != nil {
 		return stats, fmt.Errorf("get comments to sync: %w", err)
 	}
@@ -1421,7 +1472,16 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 // unrelated assignments, reviews, comments, and pulls continue.
 func (w *SyncWorker) pushExperimentAssignments(ctx context.Context, pool *PgPool, cur *pushCursor, machineID uuid.UUID) error {
 	for {
-		assignments, nextCursor, err := w.db.GetExperimentAssignmentsToSyncAfter(ctx, machineID, cur.assignmentCursor, syncBatchSize)
+		var (
+			assignments []storage.SyncableExperimentAssignment
+			nextCursor  *storage.ExperimentAssignmentCursor
+			err         error
+		)
+		if cur.includeOtherMachines {
+			assignments, nextCursor, err = w.db.GetAllExperimentAssignmentsToSyncAfter(ctx, cur.assignmentCursor, syncBatchSize)
+		} else {
+			assignments, nextCursor, err = w.db.GetExperimentAssignmentsToSyncAfter(ctx, machineID, cur.assignmentCursor, syncBatchSize)
+		}
 		if err != nil {
 			return fmt.Errorf("get experiment assignments to sync: %w", err)
 		}
@@ -1476,7 +1536,13 @@ func uploadFailureMessage(err error) string {
 }
 
 func (w *SyncWorker) uploadsRemaining(machineID uuid.UUID, cur *pushCursor) (bool, error) {
-	jobs, err := jobsToSync(w.db, machineID, 0, len(cur.unsentJobs)+1)
+	var jobs []SyncableJob
+	var err error
+	if cur.includeOtherMachines {
+		jobs, err = jobsToSyncAllMachines(w.db, machineID, 0, len(cur.unsentJobs)+1)
+	} else {
+		jobs, err = jobsToSync(w.db, machineID, 0, len(cur.unsentJobs)+1)
+	}
 	if err != nil {
 		return false, err
 	}
@@ -1485,7 +1551,12 @@ func (w *SyncWorker) uploadsRemaining(machineID uuid.UUID, cur *pushCursor) (boo
 			return true, nil
 		}
 	}
-	reviews, err := reviewsToSync(w.db, machineID, 0, math.MaxInt64, len(cur.unsentReviews)+1)
+	var reviews []SyncableReview
+	if cur.includeOtherMachines {
+		reviews, err = reviewsToSyncAllMachines(w.db, machineID, 0, math.MaxInt64, len(cur.unsentReviews)+1)
+	} else {
+		reviews, err = reviewsToSync(w.db, machineID, 0, math.MaxInt64, len(cur.unsentReviews)+1)
+	}
 	if err != nil {
 		return false, err
 	}
@@ -1494,7 +1565,12 @@ func (w *SyncWorker) uploadsRemaining(machineID uuid.UUID, cur *pushCursor) (boo
 			return true, nil
 		}
 	}
-	comments, err := GetCommentsToSync(w.db, machineID, len(cur.refusedComments)+1)
+	var comments []SyncableResponse
+	if cur.includeOtherMachines {
+		comments, err = commentsToSyncAllMachines(w.db, 0, len(cur.refusedComments)+1)
+	} else {
+		comments, err = GetCommentsToSync(w.db, machineID, len(cur.refusedComments)+1)
+	}
 	if err != nil {
 		return false, err
 	}
@@ -1508,7 +1584,7 @@ func (w *SyncWorker) uploadsRemaining(machineID uuid.UUID, cur *pushCursor) (boo
 
 // prepareJobs resolves PostgreSQL repo and commit IDs. The cursor remembers each
 // result, so a replayed batch skips lookups that already answered.
-func (w *SyncWorker) prepareJobs(ctx context.Context, pool *PgPool, cur *pushCursor, jobs []SyncableJob) []JobWithPgIDs {
+func (w *SyncWorker) prepareJobs(ctx context.Context, pool *PgPool, cur *pushCursor, machineID uuid.UUID, jobs []SyncableJob) []JobWithPgIDs {
 	if cur.repoIDs == nil {
 		cur.repoIDs = make(map[string]int64)
 		cur.commitIDs = make(map[pgCommitKey]int64)
@@ -1571,7 +1647,7 @@ func (w *SyncWorker) prepareJobs(ctx context.Context, pool *PgPool, cur *pushCur
 			}
 			commitID = &id
 		}
-		prepared = append(prepared, JobWithPgIDs{Job: j, PgRepoID: repoID, PgCommitID: commitID})
+		prepared = append(prepared, JobWithPgIDs{Job: j, PgRepoID: repoID, PgCommitID: commitID, PusherMachineID: machineID})
 	}
 	return prepared
 }

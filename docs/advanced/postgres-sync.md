@@ -138,19 +138,35 @@ the next connection attempt.
 ## Changing Sync Servers
 
 When you change the `postgres_url` to a different server or reset the database,
-roborev automatically detects this and performs a full resync:
+roborev automatically detects this and resyncs this machine's own history:
 
 - Each PostgreSQL database has a unique identifier stored in a `sync_metadata`
     table
 - On connection, roborev compares this ID with the last synced database
 - If different, all local `synced_at` timestamps and pull cursors are cleared
-- This triggers a complete bidirectional sync: all local data is pushed, and all
-    remote data is pulled
+- Automatic sync uploads only history authored on this machine, and pulls all
+    remote data from the new server
+
+Cached history pulled earlier from other machines stays local and is not
+uploaded automatically. If you want to seed the new server with cached history
+from retired or offline machines, run:
+
+```bash
+roborev sync push-all
+```
+
+The command reports how many rows from how many other machines would be uploaded
+and asks for confirmation on a terminal (pass `--yes` for non-interactive
+scripts or agents). If another machine has already uploaded its own jobs or
+reviews to the new server, `push-all` inserts missing records without
+overwriting the owner's existing rows.
 
 This means you can safely:
 
-- Switch between PostgreSQL servers (e.g., dev to prod)
-- Reset/recreate your PostgreSQL database
+- Switch between PostgreSQL servers (e.g., dev to prod) without uploading other
+    machines' history by surprise
+- Reset/recreate your PostgreSQL database and explicitly seed cached peer
+    history when needed
 - Sync the same local database to multiple PostgreSQL instances over time
 
 The sync will never be left in an inconsistent state where it thinks data was

@@ -406,6 +406,12 @@ type GetSummaryErrorResponse = ErrorModel
 
 type SyncNowErrorResponse = ErrorModel
 
+type SyncPushAllErrorResponse = ErrorModel
+
+type GetSyncPushAllPreviewResponse = SyncPushAllPreviewOutputBody
+
+type GetSyncPushAllPreviewErrorResponse = ErrorModel
+
 type GetSyncStatusResponse = SyncStatusOutputBody
 
 type GetSyncStatusErrorResponse = ErrorModel
@@ -1045,6 +1051,21 @@ type SyncNowResp struct {
 	Body                              []byte
 	StatusCode                        int
 	ApplicationProblemPlusJSONDefault *SyncNowErrorResponse
+}
+
+type SyncPushAllResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	ApplicationProblemPlusJSONDefault *SyncPushAllErrorResponse
+}
+
+type GetSyncPushAllPreviewResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *GetSyncPushAllPreviewResponse
+	ApplicationProblemPlusJSONDefault *GetSyncPushAllPreviewErrorResponse
 }
 
 type GetSyncStatusResp struct {
@@ -2161,6 +2182,33 @@ func (c *RawClient) SyncNowRaw(ctx context.Context, options *SyncNowRequestOptio
 		RequestURL: c.apiClient.GetBaseURL() + "/api/sync/now",
 		Method:     "POST",
 		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) SyncPushAllRaw(ctx context.Context, options *SyncPushAllRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &SyncPushAllRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/sync/push-all",
+		Method:     "POST",
+		Options:    options,
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) GetSyncPushAllPreviewRaw(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/sync/push-all/preview",
+		Method:     "GET",
 	}, reqEditors...)
 	if err != nil {
 		return nil, fmt.Errorf("error creating request: %w", err)

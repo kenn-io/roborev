@@ -893,6 +893,25 @@ type SyncNowInput struct {
 	Stream string `query:"stream" doc:"Stream sync progress as NDJSON when set to 1"`
 }
 
+// SyncPushAllPreviewOutput is the response for GET /api/sync/push-all/preview.
+type SyncPushAllPreviewOutput struct {
+	Body struct {
+		Enabled               bool `json:"enabled"`
+		OtherMachines         int  `json:"other_machines"`
+		Jobs                  int  `json:"jobs"`
+		Reviews               int  `json:"reviews"`
+		Comments              int  `json:"comments"`
+		ExperimentDefinitions int  `json:"experiment_definitions"`
+		ExperimentAssignments int  `json:"experiment_assignments"`
+		TotalRows             int  `json:"total_rows"`
+	}
+}
+
+// SyncPushAllInput holds query parameters for POST /api/sync/push-all.
+type SyncPushAllInput struct {
+	Stream string `query:"stream" doc:"Stream sync progress as NDJSON when set to 1"`
+}
+
 // BackfillTokensRequest is the request body for POST /api/tokens/backfill.
 type BackfillTokensRequest struct {
 	DryRun   bool                         `json:"dry_run,omitempty"`

@@ -257,6 +257,8 @@ func (s *Server) registerHumaAPI(mux *http.ServeMux) huma.API {
 
 	huma.Get(api, "/api/sync/status", s.humaSyncStatus, op("get-sync-status", "Get sync worker status", "sync"))
 
+	huma.Get(api, "/api/sync/push-all/preview", s.humaSyncPushAllPreview, op("get-sync-push-all-preview", "Preview cached cross-machine history eligible for push-all", "sync"))
+
 	huma.Get(api, "/api/activity", s.humaActivity, op("list-activity", "List recent daemon activity", "daemon"))
 
 	huma.Post(api, "/api/post-commit/schedule", s.humaPostCommitSchedule, op("schedule-post-commit", "Schedule a pending post-commit batch after its quiet period", "jobs"))
@@ -298,6 +300,8 @@ func (s *Server) registerHumaAPI(mux *http.ServeMux) huma.API {
 		})
 
 	huma.Post(api, "/api/sync/now", s.humaSyncNow, op("sync-now", "Run an immediate sync", "sync"))
+
+	huma.Post(api, "/api/sync/push-all", s.humaSyncPushAll, op("sync-push-all", "Explicitly push cached history from all machines", "sync"))
 
 	huma.Post(api, "/api/tokens/backfill", s.humaBackfillTokens, op("backfill-tokens", "Backfill token usage from AgentsView payloads", "jobs"),
 		func(o *huma.Operation) {

@@ -4461,9 +4461,52 @@ func (s *Server) humaJobLog(
 	}}, nil
 }
 
+func (s *Server) humaSyncPushAllPreview(
+	ctx context.Context, input *struct{},
+) (*daemonapi.SyncPushAllPreviewOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	resp := &daemonapi.SyncPushAllPreviewOutput{}
+	if s.syncWorker == nil {
+		return resp, nil
+	}
+	preview, err := s.syncWorker.CrossMachinePushPreview(ctx)
+	if err != nil {
+		return nil, huma.Error500InternalServerError("preview cross-machine sync push", err)
+	}
+	resp.Body.Enabled = true
+	resp.Body.OtherMachines = preview.OtherMachines
+	resp.Body.Jobs = preview.Jobs
+	resp.Body.Reviews = preview.Reviews
+	resp.Body.Comments = preview.Comments
+	resp.Body.ExperimentDefinitions = preview.ExperimentDefinitions
+	resp.Body.ExperimentAssignments = preview.ExperimentAssignments
+	resp.Body.TotalRows = preview.TotalRows()
+	return resp, nil
+}
+
 func (s *Server) humaSyncNow(
 	ctx context.Context, input *daemonapi.SyncNowInput,
 ) (*huma.StreamResponse, error) {
+	return s.humaSyncRun(ctx, input.Stream, func(ctx context.Context, progress func(pgsync.SyncProgress) bool) (*pgsync.SyncStats, error) {
+		return s.syncWorker.SyncNowWithProgress(ctx, progress)
+	}), nil
+}
+
+func (s *Server) humaSyncPushAll(
+	ctx context.Context, input *daemonapi.SyncPushAllInput,
+) (*huma.StreamResponse, error) {
+	return s.humaSyncRun(ctx, input.Stream, func(ctx context.Context, progress func(pgsync.SyncProgress) bool) (*pgsync.SyncStats, error) {
+		return s.syncWorker.PushAllCachedWithProgress(ctx, progress)
+	}), nil
+}
+
+func (s *Server) humaSyncRun(
+	ctx context.Context,
+	stream string,
+	run func(context.Context, func(pgsync.SyncProgress) bool) (*pgsync.SyncStats, error),
+) *huma.StreamResponse {
 	return &huma.StreamResponse{Body: func(hctx huma.Context) {
 		if s.syncWorker == nil {
 			hctx.SetHeader("Content-Type", "text/plain; charset=utf-8")
@@ -4472,7 +4515,7 @@ func (s *Server) humaSyncNow(
 			return
 		}
 
-		if input.Stream == "1" {
+		if stream == "1" {
 			hctx.SetHeader("Content-Type", "application/x-ndjson")
 			hctx.SetHeader("X-Content-Type-Options", "nosniff")
 			writer := hctx.BodyWriter()
@@ -4485,7 +4528,7 @@ func (s *Server) humaSyncNow(
 				return
 			}
 
-			stats, err := s.syncWorker.SyncNowWithProgress(ctx,
+			stats, err := run(ctx,
 				func(p pgsync.SyncProgress) bool {
 					if !writeHumaNDJSON(writer, map[string]any{
 						"type":        "progress",
@@ -4514,7 +4557,7 @@ func (s *Server) humaSyncNow(
 			return
 		}
 
-		stats, err := s.syncWorker.SyncNowWithProgress(ctx, nil)
+		stats, err := run(ctx, nil)
 		if err != nil {
 			hctx.SetHeader("Content-Type", "text/plain; charset=utf-8")
 			hctx.SetStatus(http.StatusInternalServerError)
@@ -4523,7 +4566,7 @@ func (s *Server) humaSyncNow(
 		}
 
 		writeHumaJSON(hctx, http.StatusOK, syncCompletePayload(stats, false))
-	}}, nil
+	}}
 }
 
 func (s *Server) humaStreamEvents(
