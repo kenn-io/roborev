@@ -27,17 +27,67 @@ var signInMessagePattern = regexp.MustCompile(
 // and CLIs prepend to stderr/stream diagnostics before the CLI's own message.
 var signInEnvelopePrefix = regexp.MustCompile(
 	`^(?:agent|stderr|stream errors|stream|error|fatal|warning|details|` +
+		`parse error|(?:[a-z0-9._-]+\s+)?stream reported failure|` +
 		`[a-z0-9._-]+\s+failed)\s*:\s*`,
 )
+
+// signInLineMarkers are adapter diagnostic markers that can appear mid-line
+// (for example after an exit status or inside "(parse error: ...)") and
+// introduce the CLI's own error text.
+var signInLineMarkers = []string{
+	"stderr:",
+	"stream errors:",
+	"stream:",
+	"parse error:",
+	"stream reported failure:",
+}
 
 // stripPartialOutput removes the "\npartial output: ..." section appended by
 // FormatDetailedCLIWaitError so partial review text discussing the user's code
 // is never classified as a provider sign-in or quota failure.
+//
+// Matching is pure ASCII case-folding directly on msg's byte offsets so
+// expanding or shrinking Unicode case mappings and invalid UTF-8 bytes cannot
+// shift indices or panic.
 func stripPartialOutput(msg string) string {
-	if idx := strings.Index(strings.ToLower(msg), "\npartial output:"); idx >= 0 {
-		return msg[:idx]
+	const marker = "\npartial output:"
+	if len(msg) < len(marker) {
+		return msg
+	}
+	for i := 0; i <= len(msg)-len(marker); i++ {
+		if msg[i] == '\n' && asciiEqualFold(msg[i:i+len(marker)], marker) {
+			return msg[:i]
+		}
 	}
 	return msg
+}
+
+func asciiEqualFold(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range len(a) {
+		ca, cb := a[i], b[i]
+		if ca >= 'A' && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if cb >= 'A' && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			return false
+		}
+	}
+	return true
+}
+
+func isSignInMarkerBoundary(line string, idx int) bool {
+	if idx <= 0 {
+		return true
+	}
+	b := line[idx-1]
+	isIdent := (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+	return !isIdent
 }
 
 // signedOut maps a canonical agent name to the executable that reported the
@@ -69,9 +119,18 @@ func IsSignInError(msg string) bool {
 		if matchesSignInLine(line) {
 			return true
 		}
-		for _, marker := range []string{"stderr:", "stream errors:", "stream:"} {
-			if _, after, ok := strings.Cut(line, marker); ok && matchesSignInLine(after) {
-				return true
+		for _, marker := range signInLineMarkers {
+			offset := 0
+			for {
+				idx := strings.Index(line[offset:], marker)
+				if idx < 0 {
+					break
+				}
+				absIdx := offset + idx
+				if isSignInMarkerBoundary(line, absIdx) && matchesSignInLine(line[absIdx+len(marker):]) {
+					return true
+				}
+				offset = absIdx + len(marker)
 			}
 		}
 	}

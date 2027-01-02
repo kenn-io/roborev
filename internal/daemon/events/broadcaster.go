@@ -3,6 +3,7 @@
 package events
 
 import (
+	"strings"
 	"sync"
 	"time"
 
@@ -205,7 +206,9 @@ func (b *EventBroadcaster) SubscriberCount() int {
 }
 
 func HasSuppliedReviewSettings(job *storage.ReviewJob) bool {
-	return job.Source == storage.JobSourceReviewPrompt && job.PanelMemberConfigJSON != ""
+	return job.Source == storage.JobSourceReviewPrompt &&
+		job.PanelMemberConfigJSON != "" &&
+		!strings.HasPrefix(job.PanelMemberConfigJSON, `{"fallback_progress":`)
 }
 
 func DerefString(p *string) string {

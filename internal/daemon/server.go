@@ -1243,6 +1243,15 @@ func resolveRerunOpts(
 	}
 
 	workflow := reviewplan.WorkflowForJob(job.JobType, job.ReviewType)
+	fallback := workerpool.JobFallbacks(job)
+	var restoredPanelConfig *string
+	if fallback.Progress != nil {
+		raw := fallback.Raw
+		if raw == "{}" && job.PanelRole == "" && strings.HasPrefix(job.PanelMemberConfigJSON, `{"fallback_progress":`) {
+			raw = ""
+		}
+		restoredPanelConfig = &raw
+	}
 	selectedAgent = strings.TrimSpace(selectedAgent)
 	if job.AnalysisType != "" && rerunAgent != "" && (selectedAgent == "" || agent.CanonicalName(selectedAgent) == agent.CanonicalName(job.Agent)) {
 		if err := validateRerunAgent(resolutionPath, job.Agent, job.BackupAgent, cfg); err != nil {
@@ -1252,13 +1261,19 @@ func resolveRerunOpts(
 		if err != nil {
 			return storage.ReenqueueOpts{}, err
 		}
-		return storage.ReenqueueOpts{Agent: job.Agent, Model: model, Provider: job.RequestedProvider}, nil
+		return storage.ReenqueueOpts{
+			Agent: job.Agent, Model: model, Provider: job.RequestedProvider,
+			PanelMemberConfigJSON: restoredPanelConfig,
+		}, nil
 	}
 	if job.AnalysisType != "" && selectedAgent == "" {
 		if err := validateRerunAgent(resolutionPath, job.Agent, job.BackupAgent, cfg); err != nil {
 			return storage.ReenqueueOpts{}, err
 		}
-		return storage.ReenqueueOpts{Agent: job.Agent, Model: job.Model, Provider: job.Provider}, nil
+		return storage.ReenqueueOpts{
+			Agent: job.Agent, Model: job.Model, Provider: job.Provider,
+			PanelMemberConfigJSON: restoredPanelConfig,
+		}, nil
 	}
 	resolution, err := agent.ResolveWorkflowConfig(
 		"", resolutionPath, cfg, workflow, job.Reasoning,
@@ -1315,7 +1330,10 @@ func resolveRerunOpts(
 			agent.CanonicalName(selectedAgent), resolution.RepoConfig, cfg,
 		)
 		if job.AnalysisType != "" && storageName == job.Agent {
-			return storage.ReenqueueOpts{Agent: storageName, Model: job.Model, Provider: job.Provider}, nil
+			return storage.ReenqueueOpts{
+				Agent: storageName, Model: job.Model, Provider: job.Provider,
+				PanelMemberConfigJSON: restoredPanelConfig,
+			}, nil
 		}
 		// Keep the original request as provenance, but do not carry its
 		// model or provider override into a different agent's execution.
@@ -1330,8 +1348,9 @@ func resolveRerunOpts(
 			model = config.ResolveClassifyModel("", resolutionPath, cfg)
 		}
 		return storage.ReenqueueOpts{
-			Agent: storageName,
-			Model: model,
+			Agent:                 storageName,
+			Model:                 model,
+			PanelMemberConfigJSON: restoredPanelConfig,
 		}, nil
 	}
 
@@ -1348,6 +1367,25 @@ func resolveRerunOpts(
 	provider := strings.TrimSpace(job.RequestedProvider)
 	requested := strings.TrimSpace(job.RequestedModel)
 	model := requested
+	if fallback.Progress != nil {
+		// Failover recorded the exact pre-failover agent, model, and provider.
+		// Keep explicit settings paired with that agent, and reevaluate
+		// implicit models rather than reviving an earlier agent's request.
+		primary := fallback.Progress.Primary
+		provider = strings.TrimSpace(primary.Provider)
+		primaryModel := strings.TrimSpace(primary.Model)
+		if requested != "" && primaryModel == requested {
+			return storage.ReenqueueOpts{
+				Agent: rerunAgent, Model: primaryModel, Provider: provider,
+				PanelMemberConfigJSON: restoredPanelConfig,
+			}, nil
+		}
+		model = resolution.ModelForSelectedAgent(job.Agent, "")
+		return storage.ReenqueueOpts{
+			Agent: rerunAgent, Model: model, Provider: provider,
+			PanelMemberConfigJSON: restoredPanelConfig,
+		}, nil
+	}
 	// An earlier rerun or failover may have moved the job to another agent,
 	// so keep the model and provider that go with the stored one. A
 	// budget-routed job returns to its original request instead.

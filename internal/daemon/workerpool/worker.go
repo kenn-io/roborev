@@ -3129,9 +3129,16 @@ func (wp *WorkerPool) JobCoolingDown(job *storage.ReviewJob, name string) bool {
 	if !wp.isAgentCoolingDown(name) {
 		return false
 	}
-	// A quota may apply to only one model. Let each explicit target run.
+	// A quota may apply to only one model. Let each explicit target run, as
+	// well as a same-agent backup model recorded in fallback_progress.
 	s := JobFallbacks(job)
-	return len(s.Fallbacks) == 0 && s.Progress == nil
+	if len(s.Fallbacks) > 0 {
+		return false
+	}
+	if s.Progress != nil && agent.CanonicalName(s.Progress.Primary.Agent) == agent.CanonicalName(name) {
+		return false
+	}
+	return true
 }
 
 func normalizedFallback(target config.FallbackTarget) config.FallbackTarget {
@@ -3167,7 +3174,11 @@ func (wp *WorkerPool) TryFailoverLocked(workerID string, job *storage.ReviewJob,
 		if backup == "" || (!explicit && (backup == agent.CanonicalName(agentName) || wp.isAgentCoolingDown(backup))) {
 			return false
 		}
-		target = config.FallbackTarget{Agent: backup, Model: wp.ResolveBackupModel(job), Provider: s.Progress.Primary.Provider}
+		targetProvider := ""
+		if job.PanelRole != "" || backup == current.Agent {
+			targetProvider = s.Progress.Primary.Provider
+		}
+		target = config.FallbackTarget{Agent: backup, Model: wp.ResolveBackupModel(job), Provider: targetProvider}
 		primary := s.Progress.Primary
 		primary.Agent = agent.CanonicalName(primary.Agent)
 		for _, tried := range s.Fallbacks {
@@ -3180,13 +3191,9 @@ func (wp *WorkerPool) TryFailoverLocked(workerID string, job *storage.ReviewJob,
 		}
 		s.Progress.Next++
 	}
-	var snapshot string
-	if explicit {
-		var err error
-		snapshot, err = s.encode()
-		if err != nil {
-			return false
-		}
+	snapshot, err := s.encode()
+	if err != nil {
+		return false
 	}
 	// Finalize the owned attempt even if the agent context was canceled.
 	changed, err := wp.db.FailoverJobToTarget(context.Background(), job.ID, workerID, target.Agent, target.Model, target.Provider, snapshot)

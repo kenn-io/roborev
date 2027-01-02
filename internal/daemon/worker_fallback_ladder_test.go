@@ -130,3 +130,39 @@ func TestRerunSynthesisWithOnlyFallbackProgress(t *testing.T) {
 	assert.Equal(t, "original", opts.Model)
 	assert.Equal(t, "{}", opts.PanelMemberConfigJSON)
 }
+
+func TestPanelDifferentAgentBackupRestoresPrimaryOnRerun(t *testing.T) {
+	for _, role := range []string{storage.PanelRoleMember, storage.PanelRoleSynthesis} {
+		t.Run(role, func(t *testing.T) {
+			tc := newWorkerTestContext(t, 1)
+			run := uuid.New()
+			opts := storage.EnqueueOpts{
+				RepoID: tc.Repo.ID, GitRef: "abc1234",
+				Agent: "pi", Model: "primary-model", Provider: "p1",
+				BackupAgent: "opencode", BackupModel: "backup-model",
+				PanelRole: role,
+			}
+			job, err := tc.DB.EnqueueJob(opts)
+			require.NoError(t, err)
+			claimed, err := tc.DB.ClaimJob(jobtest.TestWorkerID)
+			require.NoError(t, err)
+			require.Equal(t, job.ID, claimed.ID)
+
+			require.True(t, tc.Pool.TryFailoverLocked(jobtest.TestWorkerID, claimed, claimed.Agent))
+			failedOver, err := tc.DB.GetJobByID(job.ID)
+			require.NoError(t, err)
+			assert.Equal(t, "opencode", failedOver.Agent)
+			assert.Equal(t, "backup-model", failedOver.Model)
+
+			var rerun storage.EnqueueOpts
+			if role == storage.PanelRoleMember {
+				rerun = panelRerunMemberOpts(*failedOver, run, "", nil, "")
+			} else {
+				rerun = panelRerunSynthesisOpts(failedOver, run, "", nil, "")
+			}
+			assert.Equal(t, "pi", rerun.Agent)
+			assert.Equal(t, "primary-model", rerun.Model)
+			assert.Equal(t, "p1", rerun.Provider)
+		})
+	}
+}

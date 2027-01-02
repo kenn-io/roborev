@@ -44,6 +44,27 @@ func TestClassifyLimitExtractsCooldownDuration(t *testing.T) {
 	assert.True(cls.ResetAt.IsZero(), "no absolute time in this message")
 }
 
+func TestClassifyLimitIgnoresResetHintInPartialOutput(t *testing.T) {
+	msg := "agent failed: quota exceeded\npartial output: Your quota will reset after 1m."
+	cls := ClassifyLimit("gemini", msg)
+	assert := assert.New(t)
+	assert.Equal(LimitKindQuota, cls.Kind)
+	assert.Zero(cls.CooldownFor, "reset hints inside partial review text must not override cooldown")
+	assert.True(cls.ResetAt.IsZero())
+	assert.Equal(msg, cls.Message, "raw message must be preserved for display")
+}
+
+func TestClassifyLimitJSONErrorFieldsMatchStructuredQuota(t *testing.T) {
+	for _, msg := range []string{
+		`{"error":{"code":"insufficient_quota","message":"quota exceeded"}}`,
+		`stderr: {"status": "RESOURCE_EXHAUSTED", "message": "Resource exhausted"}`,
+		`stderr: You have exhausted your capacity on this model.`,
+	} {
+		cls := ClassifyLimit("gemini", msg)
+		assert.Equal(t, LimitKindQuota, cls.Kind, msg)
+	}
+}
+
 func TestClassifyLimitNegativeCases(t *testing.T) {
 	cases := []struct {
 		name string
@@ -55,6 +76,10 @@ func TestClassifyLimitNegativeCases(t *testing.T) {
 		{"benign rate limit (transient, no rule produces it day 1)", "429 rate limit, retrying"},
 		{"project test output with quoted upload quota exceeded", "droid failed: exit status 1\nstderr: expected 'upload quota exceeded' banner"},
 		{"project test output with double-quoted quota exceeded", `stderr: expected "quota exceeded" toast`},
+		{"project assertion with comma before quota phrase", `stderr: assert.Equal(t, "quota exceeded", got)`},
+		{"project assignment before quota phrase", `stderr: errMsg = quota exceeded`},
+		{"unrelated json field with quota phrase", `stderr: {"banner": "quota exceeded", "note": "insufficient_quota"}`},
+		{"prose mentioning exhausted your capacity", `stderr: docs say users exhausted your capacity during load tests`},
 		{"filesystem disk quota error", "stderr: write failed: disk quota exceeded on /tmp"},
 		{"partial review output mentioning quota exceeded", "agent: claude-code failed\npartial output: quota exceeded\nexit status 1"},
 	}

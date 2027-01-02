@@ -658,3 +658,39 @@ esac
 		})
 	}
 }
+
+func TestBudgetRoutingDoesNotPairRepoGenericBackupModelWithDifferentReviewBackupAgent(t *testing.T) {
+	c := newWorkerTestContext(t, 1)
+	primary := &jobtest.BudgetRecordingAgent{NameValue: "claude-code"}
+	backup := &jobtest.BudgetRecordingAgent{NameValue: "droid"}
+	for _, a := range []agent.Agent{primary, backup} {
+		original, err := agent.Get(a.Name())
+		require.NoError(t, err)
+		agent.Register(a)
+		t.Cleanup(func() { agent.Register(original) })
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(c.TmpDir, ".roborev.toml"), []byte(
+		"backup_agent = \"codex\"\nbackup_model = \"gpt-5.4-mini\"\nreview_backup_agent = \"droid\"\n",
+	), 0o600))
+
+	cfg := config.DefaultConfig()
+	cfg.Budget = config.BudgetConfig{
+		Enabled: true, DailyLimitCents: 0,
+		AgentCosts: config.BudgetAgentCosts{"claude-code": 15, "droid": 1},
+	}
+	c.reconfigurePool(cfg)
+
+	queued, err := c.DB.EnqueueJob(storage.EnqueueOpts{
+		RepoID: c.Repo.ID, Agent: "claude-code", GitRef: testutil.GetHeadSHA(t, c.TmpDir),
+	})
+	require.NoError(t, err)
+	job, err := c.DB.ClaimJob(jobtest.TestWorkerID)
+	require.NoError(t, err)
+	require.Equal(t, queued.ID, job.ID)
+
+	selected, proceed := c.Pool.selectBudgetJobAgent(t.Context(), jobtest.TestWorkerID, job, cfg)
+	require.True(t, proceed)
+	require.NotNil(t, selected)
+	assert.Equal(t, "droid", selected.Name())
+	assert.Empty(t, job.Model, "droid must not inherit codex's repo backup_model")
+}

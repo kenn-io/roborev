@@ -20,12 +20,34 @@ func TestIsSignInError(t *testing.T) {
 		"exit status 41":                                                     false,
 		"You've hit your weekly limit":                                       false,
 		"Access denied: web search is not authorized here.":                  false,
-		"cart shown when the user is not logged in":                          false,
-		"stderr: test_cart.go:42: cart shown when the user is not logged in": false,
-		"stderr: expected 'please sign in' banner":                           false,
-		"agent: claude-code failed\npartial output: Not logged in":           false,
+		"cart shown when the user is not logged in":                                                            false,
+		"stderr: test_cart.go:42: cart shown when the user is not logged in":                                   false,
+		"stderr: expected 'please sign in' banner":                                                             false,
+		"agent: claude-code failed\npartial output: Not logged in":                                             false,
+		"codex stream reported failure: Not logged in":                                                         true,
+		"codex failed: exit status 1 (parse error: codex stream reported failure: Not logged in)":              true,
+		"upstream: not logged in":                                                                              false,
+		"downstream: please sign in":                                                                           false,
+		"stderr: stream: Not logged in":                                                                        true,
+		"\u023a\u023a\u023a\u023a\u023a\u023a\u023a\u023a\u023a\u023a\npartial output: Not logged in":          false,
+		"\u0130\u0130\u0130\u0130\npartial output: Not logged in":                                              false,
+		"codex failed: \xff\xfe\xfd\npartial output: Not logged in":                                            false,
+		"codex stream reported failure: Not logged in\npartial output: \u023a\u023a\xff":                       true,
 	} {
 		assert.Equal(t, want, IsSignInError(msg), msg)
+	}
+}
+
+func TestStripPartialOutputPreservesUnicodeAndInvalidUTF8(t *testing.T) {
+	// U+023A expands from 2 to 3 UTF-8 bytes when lowercased; U+0130 expands
+	// from 2 to 3 bytes; invalid bytes must not shift offsets or panic.
+	for _, prefix := range []string{
+		"prefix \u023a\u023a\u023a\u023a\u023a\u023a\u023a\u023a",
+		"prefix \u0130\u0130\u0130\u0130",
+		"prefix \xff\xfe\xfd",
+	} {
+		got := stripPartialOutput(prefix + "\nPartial Output: body")
+		assert.Equal(t, prefix, got)
 	}
 }
 

@@ -96,7 +96,7 @@ var defaultLimitRules = []limitRule{
 	{Agents: []string{"*"}, Substring: "quota exhausted", Kind: LimitKindQuota, Structured: true},
 	{Agents: []string{"*"}, Substring: "quota_exhausted", Kind: LimitKindQuota, Structured: true},
 	{Agents: []string{"*"}, Substring: "insufficient_quota", Kind: LimitKindQuota, Structured: true},
-	{Agents: []string{"*"}, Substring: "exhausted your capacity", Kind: LimitKindQuota},
+	{Agents: []string{"*"}, Substring: "exhausted your capacity", Kind: LimitKindQuota, Structured: true},
 	{Agents: []string{"*"}, Substring: "capacity exhausted", Kind: LimitKindQuota, Structured: true},
 	{Agents: []string{"*"}, Substring: "capacity_exhausted", Kind: LimitKindQuota, Structured: true},
 	// Agent-specific rules precede the generic "*" rules so the more
@@ -151,7 +151,8 @@ func classifyLimitWithRules(agent, errMsg string, rules []limitRule) LimitClassi
 	if errMsg == "" {
 		return LimitClassification{Kind: LimitKindNone, Agent: agent, Message: errMsg}
 	}
-	lower := strings.ToLower(typographicApostrophes.Replace(stripPartialOutput(errMsg)))
+	diagnostics := stripPartialOutput(errMsg)
+	lower := strings.ToLower(typographicApostrophes.Replace(diagnostics))
 	for _, r := range rules {
 		if !limitRuleAppliesToAgent(r, agent) {
 			continue
@@ -166,8 +167,8 @@ func classifyLimitWithRules(agent, errMsg string, rules []limitRule) LimitClassi
 		return LimitClassification{
 			Kind:        r.Kind,
 			Agent:       agent,
-			ResetAt:     ParseResetTime(errMsg),
-			CooldownFor: ParseResetDuration(errMsg),
+			ResetAt:     ParseResetTime(diagnostics),
+			CooldownFor: ParseResetDuration(diagnostics),
 			Message:     errMsg,
 			SignIn:      r.SignIn,
 		}
@@ -185,6 +186,18 @@ var quotaQualifiers = map[string]struct{}{
 	"grok": {}, "test": {},
 }
 
+var quotaJSONErrorKeys = map[string]struct{}{
+	"error": {}, "message": {}, "detail": {}, "details": {},
+	"reason": {}, "status": {}, "code": {}, "type": {},
+}
+
+var quotaWrapperHeads = map[string]struct{}{
+	"agent": {}, "stderr": {}, "stream": {}, "error": {}, "errors": {},
+	"fatal": {}, "warning": {}, "detail": {}, "details": {}, "status": {},
+	"code": {}, "reason": {}, "message": {}, "api": {}, "provider": {},
+	"model": {}, "failed": {}, "failure": {}, "402": {}, "403": {}, "429": {},
+}
+
 func matchesStructuredQuotaPhrase(lower, phrase string) bool {
 	for line := range strings.SplitSeq(lower, "\n") {
 		search := line
@@ -197,7 +210,7 @@ func matchesStructuredQuotaPhrase(lower, phrase string) bool {
 			absIdx := offset + idx
 			endIdx := absIdx + len(phrase)
 			if isPhraseWordBoundary(line, absIdx, endIdx) &&
-				hasStructuredQuotaPrefix(line[:absIdx]) {
+				hasStructuredQuotaPrefix(line[:absIdx], phrase) {
 				return true
 			}
 			offset = absIdx + len(phrase)
@@ -220,25 +233,32 @@ func isPhraseWordBoundary(line string, start, end int) bool {
 	return true
 }
 
-func hasStructuredQuotaPrefix(prefix string) bool {
+func hasStructuredQuotaPrefix(prefix, phrase string) bool {
 	trimmed := strings.TrimRight(prefix, " \t")
 	if trimmed == "" {
 		return true
 	}
-	last := trimmed[len(trimmed)-1]
-	switch last {
-	case ':', ',', ';', '-', '(', '[', '=':
+	if phrase == "exhausted your capacity" {
+		for _, pronoun := range []string{"you have", "you've"} {
+			if strings.HasSuffix(trimmed, pronoun) {
+				before := trimmed[:len(trimmed)-len(pronoun)]
+				if before == "" || !isASCIIAlphaNum(before[len(before)-1]) {
+					if hasStructuredQuotaPrefix(before, "") {
+						return true
+					}
+				}
+			}
+		}
+	}
+	if hasQuotaJSONErrorKey(trimmed) || hasQuotaDiagnosticColonPrefix(trimmed) {
 		return true
-	case '"':
-		// JSON string value, e.g. `"message": "quota exceeded"` or `"code":"insufficient_quota"`.
-		beforeQuote := strings.TrimRight(trimmed[:len(trimmed)-1], " \t")
-		return strings.HasSuffix(beforeQuote, ":")
 	}
 	if strings.HasSuffix(trimmed, "·") {
 		return true
 	}
-	// Allow up to two provider/agent qualifier words (e.g. "agent test quota
-	// exhausted", "HTTP 429 quota exceeded") only when they start the clause.
+	// Allow up to two provider/status qualifier words (e.g. "agent test quota
+	// exhausted", "HTTP 429 quota exceeded") when they start the line or
+	// immediately follow a recognized diagnostic wrapper or JSON error key.
 	rest := trimmed
 	matchedWord := false
 	for range 2 {
@@ -259,18 +279,58 @@ func hasStructuredQuotaPrefix(prefix string) bool {
 		}
 		matchedWord = true
 		rest = strings.TrimRight(rest[:wordStart], " \t")
-		if rest == "" {
-			return true
-		}
-		c := rest[len(rest)-1]
-		if c == ':' || c == ',' || c == ';' || c == '-' || c == '(' || c == '[' || c == '=' {
-			return true
-		}
-		if c == '"' && strings.HasSuffix(strings.TrimRight(rest[:len(rest)-1], " \t"), ":") {
+		if rest == "" || hasQuotaJSONErrorKey(rest) || hasQuotaDiagnosticColonPrefix(rest) {
 			return true
 		}
 	}
 	return matchedWord && rest == ""
+}
+
+func isASCIIAlphaNum(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+}
+
+func hasQuotaJSONErrorKey(trimmed string) bool {
+	if !strings.HasSuffix(trimmed, `"`) {
+		return false
+	}
+	beforeQuote := strings.TrimRight(trimmed[:len(trimmed)-1], " \t")
+	if !strings.HasSuffix(beforeQuote, ":") {
+		return false
+	}
+	beforeColon := strings.TrimRight(beforeQuote[:len(beforeQuote)-1], " \t")
+	if !strings.HasSuffix(beforeColon, `"`) {
+		return false
+	}
+	keyEnd := len(beforeColon) - 1
+	keyStart := strings.LastIndexByte(beforeColon[:keyEnd], '"')
+	if keyStart < 0 {
+		return false
+	}
+	_, ok := quotaJSONErrorKeys[beforeColon[keyStart+1:keyEnd]]
+	return ok
+}
+
+func hasQuotaDiagnosticColonPrefix(trimmed string) bool {
+	if !strings.HasSuffix(trimmed, ":") {
+		return false
+	}
+	head := strings.TrimRight(trimmed[:len(trimmed)-1], " \t")
+	if head == "" {
+		return false
+	}
+	wordStart := len(head)
+	for wordStart > 0 {
+		b := head[wordStart-1]
+		if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-' {
+			wordStart--
+		} else {
+			break
+		}
+	}
+	lastWord := head[wordStart:]
+	_, ok := quotaWrapperHeads[lastWord]
+	return ok
 }
 
 func limitRuleAppliesToAgent(r limitRule, agent string) bool {
