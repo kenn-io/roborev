@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/BurntSushi/toml"
@@ -293,4 +294,151 @@ func TestConfigPathClaudeExplicitPathNeedsNoHome(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, explicit, path)
+}
+
+func TestInstallHermesPreservesCommentsAndKeyOrder(t *testing.T) {
+	assert := assert.New(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	original := `# top-level preferences
+zeta: first # keep zeta before alpha
+alpha: second
+# configured servers
+mcp_servers:
+  # another service
+  other:
+    command: other # other command note
+# trailing note
+`
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+
+	opts := Options{Agent: skills.AgentHermes, ConfigPath: path, Executable: "/opt/bin/roborev", Transport: "stdio"}
+	for _, transport := range []string{"stdio", "http", "stdio"} {
+		opts.Transport = transport
+		opts.URL = ""
+		if transport == "http" {
+			opts.URL = "http://127.0.0.1:7373/mcp"
+		}
+		result, err := Install(opts)
+		require.NoError(t, err)
+		assert.True(result.Changed)
+
+		got, err := os.ReadFile(path)
+		require.NoError(t, err)
+		text := string(got)
+		for _, comment := range []string{
+			"# top-level preferences",
+			"# keep zeta before alpha",
+			"# configured servers",
+			"# another service",
+			"# other command note",
+			"# trailing note",
+		} {
+			assert.Contains(text, comment)
+		}
+		assert.Less(strings.Index(text, "zeta: first"), strings.Index(text, "alpha: second"))
+
+		var doc map[string]any
+		require.NoError(t, yaml.Unmarshal(got, &doc))
+		servers := serversAt(doc, "mcp_servers")
+		assert.Equal("other", servers["other"].(map[string]any)["command"])
+		entry := servers["roborev"].(map[string]any)
+		if transport == "stdio" {
+			assert.Equal("/opt/bin/roborev", entry["command"])
+			assert.Equal([]any{"mcp", "serve"}, entry["args"])
+			assert.NotContains(entry, "url")
+		} else {
+			assert.Equal("http://127.0.0.1:7373/mcp", entry["url"])
+			assert.NotContains(entry, "command")
+		}
+
+		repeat, err := Install(opts)
+		require.NoError(t, err)
+		assert.False(repeat.Changed)
+	}
+	assert.FileExists(filepath.Join(dir, ".config.yaml.agentmcp"))
+}
+
+func TestInstallKeepsForeignHermesServer(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		initial string
+		record  bool
+	}{
+		{
+			name:    "different wrapper command",
+			initial: "# user note\nmcp_servers:\n  roborev:\n    command: wrapper\n",
+		},
+		{
+			name:    "unrecorded older executable path",
+			initial: "# user note\nmcp_servers:\n  roborev:\n    command: /old/bin/roborev\n    args:\n      - mcp\n      - serve\n",
+		},
+		{
+			name:   "user-edited recorded entry",
+			record: true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			opts := Options{Agent: skills.AgentHermes, ConfigPath: path, Executable: "/opt/bin/roborev"}
+			var expected []byte
+			if tt.record {
+				require.NoError(t, os.WriteFile(path, []byte("# user note\nmcp_servers:\n  other:\n    command: other\n"), 0o600))
+				_, err := Install(opts)
+				require.NoError(t, err)
+				recorded, err := os.ReadFile(path)
+				require.NoError(t, err)
+				var doc map[string]any
+				require.NoError(t, yaml.Unmarshal(recorded, &doc))
+				serversAt(doc, "mcp_servers")["roborev"].(map[string]any)["timeout"] = 120
+				expected, err = yaml.Marshal(doc)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(path, expected, 0o600))
+			} else {
+				expected = []byte(tt.initial)
+				require.NoError(t, os.WriteFile(path, expected, 0o600))
+			}
+			_, err := Install(opts)
+			require.ErrorIs(t, err, agentmcp.ErrForeignServer)
+			require.ErrorContains(t, err, path)
+			require.ErrorContains(t, err, `save any custom settings in the "roborev" entry, remove it, and install again`)
+			actual, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, expected, actual)
+		})
+	}
+}
+
+func TestInstallHermesPreservesSymlinkAndComments(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires privileges on Windows")
+	}
+	dir := t.TempDir()
+	target := filepath.Join(dir, "shared.yaml")
+	path := filepath.Join(dir, "config.yaml")
+	original := "# shared hermes note\nmodel: test\n"
+	require.NoError(t, os.WriteFile(target, []byte(original), 0o640))
+	require.NoError(t, os.Chmod(target, 0o640))
+	require.NoError(t, os.Symlink(target, path))
+
+	_, err := Install(Options{Agent: skills.AgentHermes, ConfigPath: path, Executable: "/opt/bin/roborev"})
+	require.NoError(t, err)
+	link, err := os.Readlink(path)
+	require.NoError(t, err)
+	assert.Equal(t, target, link)
+	info, err := os.Stat(target)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o640), info.Mode().Perm())
+	got, err := os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Contains(t, string(got), "# shared hermes note")
+	assert.Contains(t, string(got), "/opt/bin/roborev")
+
+	// A later update through the symlink recognizes the sidecar and keeps comments.
+	_, err = Install(Options{Agent: skills.AgentHermes, ConfigPath: path, Transport: "http", URL: "http://127.0.0.1:7373/mcp"})
+	require.NoError(t, err)
+	got, err = os.ReadFile(target)
+	require.NoError(t, err)
+	assert.Contains(t, string(got), "# shared hermes note")
+	assert.Contains(t, string(got), "http://127.0.0.1:7373/mcp")
 }

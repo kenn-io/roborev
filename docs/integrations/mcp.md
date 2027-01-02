@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-30
+last_edited: 2027-01-02
 title: MCP Server
 description: Expose roborev review data to AI agents over the Model Context Protocol using stdio or streamable HTTP
 ---
@@ -62,10 +62,13 @@ automatically.
 
 Use `--config` with one `--agent` to select a custom MCP configuration file. The
 installer writes the `roborev` entry and preserves other settings and servers.
-It reserializes the configuration, so formatting and comments may change. Files
-are replaced atomically, preserving existing permissions and symlink targets.
-Avoid editing the same configuration concurrently during installation.
-`--dry-run` prints the merged configuration without writing it.
+For Codex and Hermes, comments and key order are preserved, though formatting
+and blank lines may change; for other agents, reserializing the configuration
+may change formatting and comments. Files are replaced atomically, preserving
+symlink targets and existing permissions (except for Claude Code, Codex, and
+Hermes configs containing a literal credential, which are written with private
+`0600` permissions). Avoid editing the same configuration concurrently during
+installation. `--dry-run` prints the merged configuration without writing it.
 
 If another tool marks the `roborev` entry with `_managedBy`, the installer
 leaves it in place and reports the manager. Update or remove the entry through
@@ -73,15 +76,18 @@ that tool before retrying. This also applies to `agent hook install --mcp`.
 
 For Claude Code and Codex, updating the `roborev` entry keeps custom settings
 such as environment variables, unless you switch between stdio and HTTP. For
-other agents, the installer replaces the whole entry.
+Hermes, updating replaces the whole entry only when it matches the ownership
+record below; added settings cause a refusal so your edits are not overwritten.
+For other agents, the installer replaces the whole entry.
 
-For Claude Code and Codex, the installer also records the entry's launch
-settings (command, arguments, URL, type, and bearer token variable) in a
-`.<config name>.agentmcp` file beside the config. It refuses an entry marked as
-managed by another tool or whose launch settings differ from that record. With
-no record, including after an earlier release, the settings must match the new
-installation. To recover, save any custom settings, remove the entry, and run
-the same install command again.
+For Claude Code, Codex, and Hermes, the installer also records the entry in a
+`.<config name>.agentmcp` file beside the config (the launch settings — command,
+arguments, URL, type, and bearer token variable — for Claude Code and Codex, and
+the whole entry for Hermes). It refuses an entry marked as managed by another
+tool or whose recorded fields differ from that record. With no record, including
+after an earlier release, those fields must match the new installation. To
+recover, save any custom settings, remove the entry, and run the same install
+command again.
 
 If agent setup refuses a hook, remove the hook it names from the agent's hook
 configuration or its managing tool, then run setup again with the same options.

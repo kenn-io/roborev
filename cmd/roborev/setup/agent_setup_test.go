@@ -527,3 +527,37 @@ func TestAgentSetupReportsKeptSkillWithMissingFiles(t *testing.T) {
 	}
 	t.Fatal("bundled skills item not found")
 }
+
+func TestAgentSetupCodexCheckAcceptsCustomStatusMessage(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	clitest.FakeAgent(t, "codex")
+	t.Setenv("ROBOREV_TEST_HOOK_TRUST", "trusted")
+
+	out, err := runSetup("--agent", "codex")
+	require.NoError(t, err, out)
+
+	hooksPath := filepath.Join(home, "hooks.json")
+	raw := clitest.ReadFile(t, hooksPath)
+	assert.Contains(t, raw, `"statusMessage": "roborev before command"`)
+	assert.Contains(t, raw, `"statusMessage": "roborev after command"`)
+	assert.Contains(t, raw, `"statusMessage": "roborev review check"`)
+
+	customized := strings.NewReplacer(
+		"roborev before command", "my pre-tool hook",
+		"roborev after command", "my post-tool hook",
+		"roborev review check", "my stop hook",
+	).Replace(raw)
+	require.NoError(t, os.WriteFile(hooksPath, []byte(customized), 0o600))
+
+	states, err := setupReport(t, "--agent", "codex", "--check")
+	require.NoError(t, err)
+	assert.Equal(t, agentsetup.StateOK, states["hooks"])
+
+	out, err = runSetup("--agent", "codex")
+	require.NoError(t, err, out)
+	after := clitest.ReadFile(t, hooksPath)
+	assert.Contains(t, after, `"statusMessage": "my pre-tool hook"`)
+	assert.Contains(t, after, `"statusMessage": "my post-tool hook"`)
+	assert.Contains(t, after, `"statusMessage": "my stop hook"`)
+}

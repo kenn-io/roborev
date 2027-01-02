@@ -483,13 +483,18 @@ These steps leave:
     agent [MCP settings](/docs/integrations/mcp/#install-for-coding-agents).
     Delete these by hand, but remove an MCP entry marked `_managedBy` through
     the tool it names. A `.<config name>.agentmcp` record also stays beside the
-    Claude Code and Codex configs.
+    Claude Code, Codex, and Hermes configs.
 - Files from the [service setup](/docs/configuration/#persistent-daemon) in the
     configuration guide. Delete these by hand:
     - macOS: `~/Library/LaunchAgents/com.roborev.daemon.plist` and the
         `~/Library/Logs/roborev` folder.
     - Linux: `~/.config/systemd/user/roborev.service`.
 - `.roborev.toml` files in your repositories.
+- The `# roborev snapshots` / `/.roborev/` block added to `.gitignore` by
+    `roborev init` (or the configured `snapshot_dir`, and any fallback entry in
+    `.git/info/exclude`).
+- The `.git/roborev/` folder in each repository, which holds post-commit
+    batching state and lock files.
 
 ## Agent Requirements
 
