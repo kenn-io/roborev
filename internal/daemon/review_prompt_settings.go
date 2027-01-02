@@ -68,6 +68,9 @@ func validateSuppliedReviewSettings(req *daemonapi.EnqueueRequest) error {
 	if settings.BackupAgent == "" && settings.BackupModel != "" {
 		return fmt.Errorf("backup_model requires backup_agent")
 	}
+	if err := config.ValidateModelSpec(settings.BackupAgent, settings.BackupModel); err != nil {
+		return err
+	}
 	req.ReviewSettings = &settings
 	return nil
 }

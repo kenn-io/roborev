@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"time"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/storage"
 )
 
@@ -24,7 +25,7 @@ func CancelJobWithError(db *storage.DB, jobID int64, errMsg string) error {
 		UPDATE review_jobs
 		SET status = 'canceled', error = ?, finished_at = ?, updated_at = ?
 		WHERE id = ? AND status IN ('queued', 'running')
-	`, errMsg, storage.PreciseTimestampAt(finished), now, jobID)
+	`, config.RedactURLCredentials(errMsg), storage.PreciseTimestampAt(finished), now, jobID)
 	if err != nil {
 		return err
 	}

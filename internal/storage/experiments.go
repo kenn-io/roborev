@@ -110,6 +110,9 @@ func InsertExperimentAssignmentTx(
 	); err != nil {
 		return err
 	}
+	if err := validateExperimentAssignmentModels(assignment); err != nil {
+		return err
+	}
 	nowText := now.Format(time.RFC3339)
 	if _, err := exec.ExecContext(ctx, `
 		INSERT INTO experiment_definitions (

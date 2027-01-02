@@ -206,12 +206,12 @@ func (wp *WorkerPool) ProcessClassifyJob(ctx context.Context, workerID string, j
 		agent.CanonicalName(backup) != agent.CanonicalName(primary) &&
 		agent.CanonicalName(selected) != agent.CanonicalName(backup) {
 		backupModel := config.ResolveBackupClassifyModel(configPath, cfg)
-		log.Printf("[%s] classifier primary %q (model=%q) failed (%v); trying backup %q (model=%q)",
-			workerID, primary, config.RedactProxyURL(primaryModel), err, backup, config.RedactProxyURL(backupModel))
+		log.Printf("[%s] classifier primary %q (model=%q) failed (%s); trying backup %q (model=%q)",
+			workerID, primary, config.RedactProxyURL(primaryModel), config.RedactURLCredentials(err.Error()), backup, config.RedactProxyURL(backupModel))
 		yes, reason, _, err = tryAgent(backup, backupModel)
 	}
 	if err != nil {
-		log.Printf("[%s] classifier error for job %d: %v", workerID, job.ID, err)
+		log.Printf("[%s] classifier error for job %d: %s", workerID, job.ID, config.RedactURLCredentials(err.Error()))
 		closeJobLog()
 		wp.completeClassifyAsSkipContext(ctx, workerID, job,
 			publicClassifierSkipReason(err),

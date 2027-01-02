@@ -66,7 +66,7 @@ func (e *ErrorLog) Log(level, component, message string, jobID int64) {
 		Timestamp: time.Now(),
 		Level:     level,
 		Component: component,
-		Message:   message,
+		Message:   config.RedactURLCredentials(message),
 		JobID:     jobID,
 	}
 

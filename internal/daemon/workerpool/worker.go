@@ -2487,7 +2487,7 @@ func (wp *WorkerPool) FailOrRetryInnerLocked(
 		case agent.LimitKindNone:
 			if errorMsg != "" {
 				log.Printf("[%s] unclassified agent error from %s: %s",
-					workerID, agentName, reviewplan.LogExcerpt(errorMsg))
+					workerID, agentName, reviewplan.LogExcerpt(config.RedactURLCredentials(errorMsg)))
 			}
 			// fall through to context-window / retry handling
 		case agent.LimitKindTransient:
@@ -2567,7 +2567,7 @@ func (wp *WorkerPool) failNonRetryableJobLocked(
 	} else if updated {
 		log.Printf("[%s] Job %d %s %sreview/%s failed without retry: %s",
 			workerID, job.ID, job.RepoName,
-			reviewTypeTag(job.ReviewType), agentName, errorMsg)
+			reviewTypeTag(job.ReviewType), agentName, config.RedactURLCredentials(errorMsg))
 		wp.BroadcastFailed(job, agentName, errorMsg)
 		if wp.ErrorLog != nil {
 			wp.ErrorLog.LogError("worker", fmt.Sprintf("job %d failed without retry: %s", job.ID, errorMsg), job.ID)
@@ -3174,7 +3174,7 @@ func (wp *WorkerPool) TryFailoverLocked(workerID string, job *storage.ReviewJob,
 		log.Printf("[%s] Error attempting failover for job %d: %v", workerID, job.ID, err)
 	}
 	if changed {
-		log.Printf("[%s] Job %d failing over from %s to %s/%s", workerID, job.ID, agentName, target.Agent, target.Model)
+		log.Printf("[%s] Job %d failing over from %s to %s/%s", workerID, job.ID, agentName, target.Agent, config.RedactProxyURL(target.Model))
 	}
 	return changed
 }

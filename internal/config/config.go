@@ -563,6 +563,9 @@ func ValidateACPAgentConfig(name string, cfg ACPAgentConfig) error {
 	if strings.TrimSpace(cfg.Command) == "" {
 		return fmt.Errorf("ACP agent %q requires a command", name)
 	}
+	if err := ValidateModelSpec("acp."+name, cfg.Model); err != nil {
+		return fmt.Errorf("ACP agent %q model: %w", name, err)
+	}
 	return nil
 }
 

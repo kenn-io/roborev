@@ -326,7 +326,7 @@ func (wp *WorkerPool) failSynthesisWithoutReviewLocked(
 		log.Printf("[%s] Error failing synthesis job %d: %v", workerID, job.ID, err)
 	} else if updated {
 		log.Printf("[%s] Synthesis job %d failed: %s",
-			workerID, job.ID, errorMsg)
+			workerID, job.ID, config.RedactURLCredentials(errorMsg))
 		// No synthesis agent ran. Keep CI and streaming subscribers informed
 		// without attributing another agent failure or repeating member alerts.
 		event := events.EventForJob("review.failed", job, job.ID)

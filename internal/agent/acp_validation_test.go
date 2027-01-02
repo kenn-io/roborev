@@ -161,6 +161,22 @@ func TestValidateConfiguredSessionCapabilities(t *testing.T) {
 		assert.EqualError(t, err, "model model-z is not available")
 	})
 
+	t.Run("Model validation errors redact embedded proxy credentials", func(t *testing.T) {
+		secretModel := "sonnet@https://user:acp-err-secret@proxy.example.com/v1"
+
+		_, err := validateConfiguredModel(secretModel, nil)
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "acp-err-secret")
+		assert.Contains(t, err.Error(), "sonnet@https://REDACTED@proxy.example.com/v1")
+
+		_, err = validateConfiguredModel(secretModel, []acp.SessionConfigOption{
+			modelConfigOption(acp.SessionConfigId("model"), "model-x"),
+		})
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "acp-err-secret")
+		assert.Contains(t, err.Error(), "sonnet@https://REDACTED@proxy.example.com/v1")
+	})
+
 	t.Run("Explicit non-model category is not treated as model by ID fallback", func(t *testing.T) {
 		modeCategory := acp.SessionConfigOptionCategoryMode
 		options := acp.SessionConfigSelectOptionsUngrouped{{

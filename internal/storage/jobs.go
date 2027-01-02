@@ -909,7 +909,7 @@ func (db *DB) MarkJobAgentInvoked(jobID int64, workerID, cmdLine string) error {
 	result, err := conn.ExecContext(ctx,
 		`UPDATE review_jobs SET command_line = ?, agent_invoked = 1
 		 WHERE id = ? AND status = 'running' AND worker_id = ?`,
-		cmdLine, jobID, workerID)
+		config.RedactURLCredentials(cmdLine), jobID, workerID)
 	if err != nil {
 		return err
 	}
@@ -1061,7 +1061,7 @@ func (db *DB) MarkClassifyAgentInvoked(
 		  AND source = 'auto_design'
 		  AND status = 'running'
 		  AND worker_id = ?
-	`, agent, NullString(model), cmdLine, jobID, workerID)
+	`, agent, NullString(model), config.RedactURLCredentials(cmdLine), jobID, workerID)
 	if err != nil {
 		return err
 	}
@@ -1624,6 +1624,7 @@ func (db *DB) FailJobAttempt(ctx context.Context, jobID int64, workerID, started
 }
 
 func (db *DB) failJob(ctx context.Context, jobID int64, errorMsg, predicate string, attemptArgs ...any) (bool, error) {
+	errorMsg = config.RedactURLCredentials(errorMsg)
 	finished := time.Now()
 	now := finished.Format(time.RFC3339)
 	args := append([]any{PreciseTimestampAt(finished), errorMsg, now, jobID}, attemptArgs...)
@@ -1647,7 +1648,7 @@ func (db *DB) SkipJob(ctx context.Context, jobID int64, workerID, reason string)
 		UPDATE review_jobs
 		SET status = 'skipped', skip_reason = ?, finished_at = ?, updated_at = ?
 		WHERE id = ? AND status = 'running' AND worker_id = ?
-	`, SanitizeSkipReason(reason), PreciseTimestampAt(finished), finished.Format(time.RFC3339), jobID, workerID)
+	`, SanitizeSkipReason(config.RedactURLCredentials(reason)), PreciseTimestampAt(finished), finished.Format(time.RFC3339), jobID, workerID)
 	if err != nil {
 		return false, err
 	}

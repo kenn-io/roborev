@@ -164,7 +164,11 @@ func validateMaterializedExperimentConfigs(
 		if err != nil {
 			return markExperimentConfigError(fmt.Errorf("experiment %q config: %w", id, err))
 		}
-		if err := errors.Join(ValidateEffectiveReviewConfig(global, effectiveCfg), CheckReasoningAgents(settings)); err != nil {
+		if err := errors.Join(
+			ValidateEffectiveReviewConfig(global, effectiveCfg),
+			CheckReasoningAgents(settings),
+			ValidateConfigMapModelSpecs(definitions[id].Config),
+		); err != nil {
 			return markExperimentConfigError(fmt.Errorf("experiment %q config: %w", id, err))
 		}
 		if check == nil {
@@ -597,6 +601,9 @@ func validateExperimentOverlay(overlay map[string]any) error {
 }
 
 func canonicalizeExperimentDefinition(definition ExperimentDefinition) ([]byte, string, error) {
+	if err := ValidateConfigMapModelSpecs(definition.Config); err != nil {
+		return nil, "", err
+	}
 	workflows := slices.Clone(definition.Workflows)
 	slices.Sort(workflows)
 	success, err := canonicalizeExperimentSuccess(definition.Success)
