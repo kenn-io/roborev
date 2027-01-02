@@ -2686,17 +2686,16 @@ func loadFailedReviewMatcher(
 }
 
 // failedReviewCountsForHead reports whether an open failed review returned by
-// the jobs query counts toward the current checkout. branch_include_empty makes
-// branchful queries also return branchless jobs, so the reachability gate used
-// for detached HEAD must apply to those too - otherwise a stale or unrelated
-// detached review would prompt $roborev-fix on a branch it does not belong to.
-// lineageMatches tests refs against one cached commit set: the commits
-// reachable from HEAD on detached HEAD, or the branch lineage on a branch.
+// the jobs query counts toward the current checkout. Reviews recorded under an
+// older branch name (after a branch rename) or with no branch are checked
+// against one cached commit set: the commits reachable from HEAD on detached
+// HEAD, or the branch lineage on a branch.
 //
 //   - On detached HEAD, reviews reachable from HEAD are ours, even when they
 //     carry a branch label created after the worktree started detached.
-//   - A job carrying a branch belongs to the queried branch (the daemon already
-//     scoped the attached-branch query to it).
+//   - A job carrying the current branch belongs to it.
+//   - A job carrying another branch name counts only when its concrete ref
+//     belongs to the current branch lineage (for example, after git branch -m).
 //   - On a branch, branchless repo-level or dirty reviews still count, matching
 //     the long-standing reminder behavior. Branchless concrete refs count only
 //     when they belong to the current branch lineage and are not trunk history.
@@ -2708,8 +2707,15 @@ func failedReviewCountsForHead(branch, head string, job storage.ReviewJob, linea
 		}
 		return ref == head || lineageMatches(ref)
 	}
-	if strings.TrimSpace(job.Branch) != "" {
+	jobBranch := strings.TrimSpace(job.Branch)
+	if jobBranch == branch {
 		return true
+	}
+	if jobBranch != "" {
+		if ref == "" || ref == "dirty" || head == "" {
+			return false
+		}
+		return lineageMatches != nil && lineageMatches(ref)
 	}
 	if ref == "" || ref == "dirty" || head == "" {
 		return true

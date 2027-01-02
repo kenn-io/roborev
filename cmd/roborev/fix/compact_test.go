@@ -222,6 +222,48 @@ func TestCompactDryRunStdout(t *testing.T) {
 	assert.Contains(t, out, "Run without --dry-run to execute.\n")
 }
 
+func TestCompactFindsReviewsAfterBranchRename(t *testing.T) {
+	repo := clitest.NewGitRepo(t)
+	baseSHA := repo.CommitFile("base.txt", "base", "initial")
+	repo.Run("checkout", "-b", "other")
+	otherSHA := repo.CommitFile("other.txt", "other", "other commit")
+	repo.Run("checkout", "-b", "topic", baseSHA)
+	topicSHA := repo.CommitFile("topic.txt", "topic", "topic commit")
+	repo.Run("branch", "-m", "topic", "feature/parser")
+	clitest.Chdir(t, repo.Dir)
+
+	openJobs := []storage.ReviewJob{
+		{ID: 1, Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Branch: "topic", GitRef: topicSHA, Verdict: new("F")},
+		{
+			ID: 2, Status: storage.JobStatusDone, JobType: storage.JobTypeCompact, Branch: "topic", GitRef: "compact-topic", Verdict: new("F"),
+			OutputPrefix: "Verified and consolidated 1 open review from branch topic.\nOriginal jobs: 9\n\n---\n\n",
+		},
+		{ID: 3, Status: storage.JobStatusDone, JobType: storage.JobTypeReview, Branch: "other", GitRef: otherSHA, Verdict: new("F")},
+	}
+	clitest.NewMockDaemonBuilder(t).
+		WithHandler("/api/jobs", func(w http.ResponseWriter, _ *http.Request) {
+			clitest.WriteJobs(w, openJobs)
+		}).
+		WithHandler("/api/jobs/batch", func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				JobIDs []int64 `json:"job_ids"`
+			}
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			results := map[int64]storage.JobWithReview{}
+			for _, id := range req.JobIDs {
+				if id == 9 {
+					results[id] = storage.JobWithReview{Job: storage.ReviewJob{ID: 9, JobType: storage.JobTypeReview, Branch: "topic", GitRef: topicSHA}}
+				}
+			}
+			clitest.WriteJSON(w, map[string]any{"results": results})
+		}).
+		Build()
+
+	out := clitest.RunForStdout(t, CompactCmd(), "--dry-run")
+
+	assert.Contains(t, out, "Would verify and consolidate up to 2 open reviews\n")
+}
+
 func TestCompactEligibleLimitAndLineageEnqueue(t *testing.T) {
 	t.Run("eligible limit and lineage", func(t *testing.T) {
 		repo := clitest.NewGitRepo(t)

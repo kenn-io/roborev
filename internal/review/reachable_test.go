@@ -1,10 +1,12 @@
 package review
 
 import (
+	"context"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
@@ -337,4 +339,138 @@ func TestFilterReachableJobsFeatureBranch(t *testing.T) {
 			assert.Equal(t, tt.wantIDs, reachableIDs(t, repo.Path(), "", tt.jobs))
 		})
 	}
+}
+
+func TestFilterReachableJobsAcrossBranchRenameAndLineage(t *testing.T) {
+	repo := testutil.NewGitRepo(t)
+	baseSHA := repo.CommitFile("base.txt", "base", "base commit")
+	defaultBranch := strings.TrimSpace(repo.Run("rev-parse", "--abbrev-ref", "HEAD"))
+
+	repo.Run("checkout", "-b", "other")
+	otherSHA := repo.CommitFile("other.txt", "o", "other commit")
+
+	repo.Run("checkout", "-b", "topic", baseSHA)
+	topicFirst := repo.CommitFile("topic1.txt", "t1", "topic first")
+	topicSecond := repo.CommitFile("topic2.txt", "t2", "topic second")
+	repo.Run("branch", "-m", "topic", "feature/parser")
+
+	jobs := []storage.ReviewJob{
+		{ID: 1, GitRef: topicFirst, Branch: "topic"},
+		{ID: 2, GitRef: baseSHA + ".." + topicSecond, Branch: "topic"},
+		{ID: 3, GitRef: baseSHA + "..." + topicSecond, Branch: "topic"},
+		{ID: 4, GitRef: "security", Branch: "topic", JobType: storage.JobTypeTask, AnalysisCommitSHA: topicSecond},
+		{ID: 5, GitRef: "dirty", Branch: "topic"},
+		{ID: 6, GitRef: "", Branch: "topic"},
+		{ID: 7, GitRef: "custom-label", Branch: "topic", JobType: storage.JobTypeTask},
+		{ID: 8, GitRef: baseSHA, Branch: defaultBranch},
+		{ID: 9, GitRef: otherSHA, Branch: "other"},
+	}
+
+	assert.Equal(t, []int64{1, 2, 3, 4}, reachableIDs(t, repo.Path(), "", jobs),
+		"renamed branch keeps concrete commit, range, and analyzed-commit jobs from its lineage")
+	assert.Equal(t, []int64{1, 2, 3, 4, 5, 6, 7}, reachableIDs(t, repo.Path(), "topic", jobs),
+		"explicit branch override still matches strictly by recorded branch")
+
+	// Child branch inherits commits from the parent branch outside trunk.
+	repo.Run("checkout", "-b", "feature/parser-child")
+	childSHA := repo.CommitFile("child.txt", "c", "child commit")
+	childJobs := append(append([]storage.ReviewJob(nil), jobs...), storage.ReviewJob{ID: 10, GitRef: childSHA, Branch: "feature/parser-child"})
+	assert.Equal(t, []int64{1, 2, 3, 4, 10}, reachableIDs(t, repo.Path(), "", childJobs))
+
+	// Fast-forward merging to default branch keeps commits recorded on the feature branch.
+	repo.Run("checkout", defaultBranch)
+	repo.Run("merge", "--ff-only", "feature/parser")
+	assert.Equal(t, []int64{1, 2, 3, 4, 8}, reachableIDs(t, repo.Path(), "", jobs))
+}
+
+func TestResolveCompactSourceRefsAndReachability(t *testing.T) {
+	assert.Equal(t, []int64{10, 20, 30}, CompactOriginalJobIDs("Verified and consolidated 3 open reviews from branch topic.\nOriginal jobs: 10, 20, 10, 30\n\n---\n\n"))
+	assert.Nil(t, CompactOriginalJobIDs("No source list here"))
+
+	repo := testutil.NewGitRepo(t)
+	baseSHA := repo.CommitFile("base.txt", "base", "base")
+	defaultBranch := strings.TrimSpace(repo.Run("rev-parse", "--abbrev-ref", "HEAD"))
+	repo.Run("checkout", "-b", "other")
+	otherSHA := repo.CommitFile("other.txt", "other", "other")
+	repo.Run("checkout", "-b", "topic", baseSHA)
+	topicSHA := repo.CommitFile("topic.txt", "topic", "topic")
+	repo.Run("branch", "-m", "topic", "feature/parser")
+
+	jobs := []storage.ReviewJob{
+		{
+			ID: 100, JobType: storage.JobTypeCompact, Branch: "topic", GitRef: "compact-topic",
+			OutputPrefix: "Verified and consolidated 1 open review from branch topic.\nOriginal jobs: 10\n",
+		},
+		{
+			ID: 101, JobType: storage.JobTypeCompact, Branch: "topic", GitRef: "compact-nested",
+			OutputPrefix: "Verified and consolidated 1 open review from branch topic.\nOriginal jobs: 11\n",
+		},
+		{
+			ID: 102, JobType: storage.JobTypeCompact, Branch: "other", GitRef: "compact-other",
+			OutputPrefix: "Verified and consolidated 1 open review from branch other.\nOriginal jobs: 12\n",
+		},
+		{
+			ID: 103, JobType: storage.JobTypeCompact, Branch: defaultBranch, GitRef: "compact-main",
+			OutputPrefix: "Verified and consolidated 1 open review from branch main.\nOriginal jobs: 13\n",
+		},
+		{
+			ID: 104, JobType: storage.JobTypeCompact, Branch: "topic", GitRef: "compact-cycle",
+			OutputPrefix: "Verified and consolidated 1 open review from branch topic.\nOriginal jobs: 14\n",
+		},
+		{
+			ID: 105, JobType: storage.JobTypeCompact, Branch: "feature/parser", GitRef: "compact-current",
+			OutputPrefix: "Verified and consolidated 1 open review from branch feature/parser.\nOriginal jobs: 99\n",
+		},
+	}
+
+	store := map[int64]storage.ReviewJob{
+		10: {ID: 10, JobType: storage.JobTypeReview, Branch: "topic", GitRef: topicSHA},
+		11: {
+			ID: 11, JobType: storage.JobTypeCompact, Branch: "topic", GitRef: "compact-inner",
+			OutputPrefix: "Original jobs: 15\n",
+		},
+		12: {ID: 12, JobType: storage.JobTypeReview, Branch: "other", GitRef: otherSHA},
+		13: {ID: 13, JobType: storage.JobTypeReview, Branch: defaultBranch, GitRef: baseSHA},
+		14: {
+			ID: 14, JobType: storage.JobTypeCompact, Branch: "topic", GitRef: "compact-self",
+			OutputPrefix: "Original jobs: 14\n",
+		},
+		15: {ID: 15, JobType: storage.JobTypeTask, Branch: "topic", GitRef: "security", AnalysisCommitSHA: topicSHA},
+	}
+	var requested []int64
+	fetch := func(_ context.Context, ids []int64) (map[int64]storage.ReviewJob, error) {
+		requested = append(requested, ids...)
+		out := make(map[int64]storage.ReviewJob, len(ids))
+		for _, id := range ids {
+			if j, ok := store[id]; ok {
+				out[id] = j
+			}
+		}
+		return out, nil
+	}
+
+	compactRefs, err := ResolveCompactSourceRefs(t.Context(), jobs, "feature/parser", fetch)
+	require.NoError(t, err)
+	assert.NotContains(t, requested, int64(99), "compact jobs already on currentBranch skip batch lookups")
+	assert.Equal(t, []string{topicSHA}, compactRefs[100])
+	assert.Equal(t, []string{topicSHA}, compactRefs[101])
+	assert.NotContains(t, compactRefs, int64(104), "self-referencing compact jobs terminate without refs")
+
+	got := FilterReachableJobsWithCompactRefs(t.Context(), repo.Path(), "", jobs, compactRefs)
+	var ids []int64
+	for _, j := range got {
+		ids = append(ids, j.ID)
+	}
+	assert.Equal(t, []int64{100, 101, 105}, ids)
+
+	// Detached HEAD at topicSHA also resolves branch-scoped compact reviews.
+	repo.Run("checkout", "--detach", topicSHA)
+	detachedRefs, err := ResolveCompactSourceRefs(t.Context(), jobs, "", fetch)
+	require.NoError(t, err)
+	gotDetached := FilterReachableJobsWithCompactRefs(t.Context(), repo.Path(), "", jobs, detachedRefs)
+	var detachedIDs []int64
+	for _, j := range gotDetached {
+		detachedIDs = append(detachedIDs, j.ID)
+	}
+	assert.Equal(t, []int64{100, 101}, detachedIDs)
 }

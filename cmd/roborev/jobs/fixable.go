@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/cli"
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
+	"go.kenn.io/roborev/cmd/roborev/session"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/review"
 	"go.kenn.io/roborev/internal/storage"
@@ -29,7 +30,13 @@ func filterFixable(ctx context.Context, roots cli.RepoRoots, jobs []storage.Revi
 			jobs[i].Branch = ""
 		}
 	}
-	jobs = review.FilterReachableJobs(ctx, roots.WorktreeRoot, "", review.FilterFixCandidates(jobs))
+	candidates := review.FilterFixCandidates(jobs)
+	currentBranch := gitrepo.CurrentBranch(ctx, roots.WorktreeRoot)
+	compactRefs, err := review.ResolveCompactSourceRefs(ctx, candidates, currentBranch, session.FetchJobsByID)
+	if err != nil {
+		return nil, err
+	}
+	jobs = review.FilterReachableJobsWithCompactRefs(ctx, roots.WorktreeRoot, "", candidates, compactRefs)
 	jobs, skipped, err := dropOtherCloneJobsMissingHere(ctx, roots, jobs)
 	if err != nil {
 		return nil, err
@@ -94,9 +101,9 @@ func localJobMatcher(ctx context.Context, mainRoot string) func(storage.ReviewJo
 	}
 }
 
-// otherCloneJobApplies reports whether another clone's review applies here. A
-// committed review that names a branch must be on that local branch; fetching
-// its commit is not enough.
+// otherCloneJobApplies reports whether another clone's review applies to this
+// checkout. Fetching a commit into the local object store is not enough; it
+// must be reachable from HEAD.
 func otherCloneJobApplies(ctx context.Context, worktreeRoot string, job storage.ReviewJob) (bool, error) {
 	ref := strings.TrimSpace(job.GitRef)
 	if _, end, ok := git.ParseRange(ref); ok {
@@ -112,9 +119,9 @@ func otherCloneJobApplies(ctx context.Context, worktreeRoot string, job storage.
 	if job.Branch == "" {
 		return true, nil
 	}
-	target, err := gitrepo.Resolve(ctx, worktreeRoot, "refs/heads/"+job.Branch)
+	head, err := gitrepo.Resolve(ctx, worktreeRoot, "HEAD")
 	if err != nil {
 		return false, nil
 	}
-	return gitrepo.IsAncestor(ctx, worktreeRoot, sha, target)
+	return gitrepo.IsAncestor(ctx, worktreeRoot, sha, head)
 }

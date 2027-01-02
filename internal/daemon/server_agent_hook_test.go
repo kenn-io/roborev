@@ -283,8 +283,8 @@ func TestAgentHookListJobsForCommits(t *testing.T) {
 	rerun := enqueue("base..aaa", "")
 	twoDot := enqueue("base..aaa", "main")
 	enqueue("bbb", "main")
-	enqueue("aaa", "other")
-	enqueue("base..aaa", "other")
+	renamed := enqueue("aaa", "other")
+	renamedRange := enqueue("base..aaa", "other")
 	historical := enqueue("old..history", "main")
 	require.NoError(t, db.CancelJob(historical.ID))
 
@@ -295,8 +295,8 @@ func TestAgentHookListJobsForCommits(t *testing.T) {
 		ids = append(ids, job.ID)
 		assert.Empty(t, job.Prompt, "polling reads metadata without prompts")
 	}
-	assert.ElementsMatch(t, []int64{running.ID, canceled.ID, rerun.ID, twoDot.ID, historical.ID}, ids,
-		"active jobs and observed terminal jobs, on its branch or unlabeled")
+	assert.ElementsMatch(t, []int64{running.ID, canceled.ID, rerun.ID, twoDot.ID, renamed.ID, renamedRange.ID, historical.ID}, ids,
+		"active jobs and observed terminal jobs for matching commits survive branch renames while other commits stay excluded")
 }
 
 func TestAgentHookListJobsForCommitsShowsReviewCanceledBeforeFirstLook(t *testing.T) {
@@ -431,4 +431,68 @@ func TestAgentHookReusesReviewAcrossCheckouts(t *testing.T) {
 	assert.Contains(t, response.Reason, fmt.Sprintf("Review job IDs: %d.", job.ID))
 	assert.Equal(t, "failed_reviews", response.TriggeredBy)
 	assert.Equal(t, 1, response.FailedReviewCount)
+}
+
+func TestAgentHookFindsReviewsAfterBranchRename(t *testing.T) {
+	t.Setenv("ROBOREV_DATA_DIR", t.TempDir())
+	server, db, _ := newTestServer(t)
+	ctx := t.Context()
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile(".roborev.toml", "review_guidelines = \"Check error handling.\"\n", "guidelines")
+	repo.CheckoutNewBranch("agent-tmp-1")
+	first := repo.CommitFile("parser.go", "package parser\n", "add parser")
+	second := repo.CommitFile("lexer.go", "package parser\n", "add lexer")
+	storedRepo, err := db.GetOrCreateRepo(repo.Path())
+	require.NoError(t, err)
+
+	failedCommit, err := db.GetOrCreateCommit(storedRepo.ID, first, "Test Author", "add parser", time.Now())
+	require.NoError(t, err)
+	failedJob, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID: storedRepo.ID, CommitID: failedCommit.ID, GitRef: first, Branch: "agent-tmp-1", Agent: "test",
+	})
+	require.NoError(t, err)
+	jobtest.SetJobStatus(t, db, failedJob.ID, storage.JobStatusRunning)
+	require.NoError(t, testutil.CompleteReviewFixture(db, failedJob.ID, "test", "review", "- High — unhandled error"))
+
+	activeCommit, err := db.GetOrCreateCommit(storedRepo.ID, second, "Test Author", "add lexer", time.Now())
+	require.NoError(t, err)
+	activeJob, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID: storedRepo.ID, CommitID: activeCommit.ID, GitRef: second, Branch: "agent-tmp-1", Agent: "test",
+	})
+	require.NoError(t, err)
+
+	// Rename the branch after reviews were recorded under the temporary name.
+	repo.Run("branch", "-m", "agent-tmp-1", "feature/parser")
+
+	active, ok := (daemonAgentHookSource{db: db}).ListJobsForCommits(
+		ctx, storedRepo.RootPath, "feature/parser", []string{second}, nil,
+	)
+	require.True(t, ok)
+	require.Len(t, active, 1)
+	assert.Equal(t, activeJob.ID, active[0].ID)
+
+	body, err := json.Marshal(agenthook.Snapshot{Sessions: map[string]agenthook.SessionState{
+		"session-1": {OwnedCommits: map[string]bool{first: true, second: true}, LastSeenAt: time.Now().UTC()},
+	}})
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Dir(agenthook.StatePath()), 0o700))
+	require.NoError(t, os.WriteFile(agenthook.StatePath(), body, 0o600))
+	server.agentHookState, err = agenthook.LoadState(daemonAgentHookSource{db: db, errorLog: server.errorLog})
+	require.NoError(t, err)
+
+	reqBody, err := json.Marshal(agenthook.Request{
+		Event:                 agenthook.Input{SessionID: "session-1", CWD: repo.Path(), HookEventName: "Stop"},
+		Threshold:             100,
+		FailedReviewThreshold: 1,
+		Instruction:           "Resolve failed reviews.",
+	})
+	require.NoError(t, err)
+	got := serveHuma(t, server, http.MethodPost, "/api/agent-hook/event", reqBody)
+	require.Equal(t, http.StatusOK, got.Code, got.Body.String())
+	var response agenthook.Response
+	require.NoError(t, json.Unmarshal(got.Body.Bytes(), &response))
+	assert.True(t, response.Triggered)
+	assert.Equal(t, "failed_reviews", response.TriggeredBy)
+	assert.Equal(t, 1, response.FailedReviewCount)
+	assert.Contains(t, response.Reason, fmt.Sprintf("Review job IDs: %d.", failedJob.ID))
 }

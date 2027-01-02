@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -58,11 +57,7 @@ func (f fakeReviewSource) ListOpenFailedReviewJobs(
 	if f.list == nil {
 		return nil, false
 	}
-	jobs, ok := f.list(ctx, repoRoot, branch)
-	// The daemon lists a branch's jobs and branchless ones (storage.WithBranchOrEmpty).
-	return slices.DeleteFunc(slices.Clone(jobs), func(job storage.ReviewJob) bool {
-		return branch != "" && job.Branch != "" && job.Branch != branch
-	}), ok
+	return f.list(ctx, repoRoot, branch)
 }
 
 func reviewSourceWithJobs(jobs ...storage.ReviewJob) ReviewSource {
@@ -466,6 +461,41 @@ func TestCountOpenFailedReviewsExcludesBaseBranchBranchlessReviews(t *testing.T)
 
 	assert.True(ok)
 	assert.Len(ids, 1, "only the branchless review outside trunk history should count")
+}
+
+func TestCountOpenFailedReviewsAcrossBranchRename(t *testing.T) {
+	assert := assert.New(t)
+	repo := testutil.NewGitRepo(t)
+	base := repo.CommitFile("base.txt", "base\n", "base")
+	repo.CheckoutNewBranch("other")
+	divergent := repo.CommitFile("other.txt", "other\n", "other")
+	repo.Checkout("-b", "topic", base)
+	first := repo.CommitFile("first.txt", "first\n", "first")
+	second := repo.CommitFile("second.txt", "second\n", "second")
+	repo.Run("branch", "-m", "topic", "feature/parser")
+
+	closed := false
+	verdict := "F"
+	job := func(id int64, branch, ref string) storage.ReviewJob {
+		return storage.ReviewJob{
+			ID: id, Status: storage.JobStatusDone, Closed: &closed, Verdict: &verdict, Branch: branch, GitRef: ref,
+		}
+	}
+	jobs := []storage.ReviewJob{
+		job(1, "topic", first),
+		job(2, "topic", base+".."+second),
+		job(3, "topic", "dirty"),
+		job(4, "main", base),
+		job(5, "other", divergent),
+	}
+	owned := map[string]bool{base: true, first: true, second: true, divergent: true}
+
+	ids, ok := findOpenFailedReviewIDs(
+		t.Context(), reviewSourceWithJobs(jobs...), repo.Path(), "feature/parser", second, owned,
+	)
+
+	assert.True(ok)
+	assert.Equal(reviewIDSet{1: {}, 2: {}}, ids)
 }
 
 func TestFindOpenFailedReviewJobsWithoutOwnershipSkipsQuery(t *testing.T) {
