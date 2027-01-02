@@ -158,13 +158,15 @@ If you need to move the history of a machine that no longer exists to a new
 PostgreSQL server, copy the PostgreSQL database directly with `pg_dump` and
 `pg_restore`.
 
-This means you can safely:
+This lets you switch between PostgreSQL servers (for example, dev to prod)
+without uploading other machines' cached history, or reset and recreate your
+PostgreSQL database and let each active machine re-upload its own history.
 
-- Switch between PostgreSQL servers (for example, dev to prod) without uploading
-    other machines' cached history or replaying old closes when switching back.
-- Reset or recreate your PostgreSQL database and let each active machine
-    re-upload its own history.
-- Sync the same local database to multiple PostgreSQL instances over time.
+Known limit: if the connection breaks just before PostgreSQL's confirmation
+arrives, a local close or reopen can be sent again on a later sync. After
+switching servers and switching back, that replay can undo a newer decision by
+the review's owner (on earlier versions, that replay stayed hidden until the
+parent job changed).
 
 ## Duplicate Machine ID Detection
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"testing"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -237,4 +238,68 @@ func TestIntegration_ServerSwitchRoundTripPreservesPeerCloseAndReopen(t *testing
 			assert.Equal(t, tc.expectedClosed, bRev.Closed)
 		})
 	}
+}
+
+func TestIntegration_ServerSwitchManualSyncResumesPast500DeferredCloses(t *testing.T) { //nolint:paralleltest // shares PostgreSQL instance
+	env := newIntegrationEnv(t)
+	ctx := t.Context()
+	const repoIdentity = "https://example.com/org/manual-resume-reviews.git"
+
+	dbB := env.openDB("resume-b.db")
+	repoB, err := dbB.GetOrCreateRepo(t.TempDir(), repoIdentity)
+	require.NoError(t, err)
+	bMachineID, err := dbB.GetMachineID()
+	require.NoError(t, err)
+	peerMachineID := uuid.New()
+
+	// Seed 500 cached peer reviews with unsynced local closes whose parent jobs
+	// do not exist on PostgreSQL yet (filling the 20-batch manual sync budget).
+	const waitingCloses = maxPushBatches * syncBatchSize
+	fixtureJSON := testutil.ReviewFixtureJSON("PASS")
+	tx, err := dbB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	for i := range waitingCloses {
+		jobUUID := uuid.New()
+		revUUID := uuid.New()
+		ref := fmt.Sprintf("peer-sha-%04d", i)
+		res, err := tx.ExecContext(ctx, `
+			INSERT INTO review_jobs (
+				repo_id, git_ref, agent, status, uuid, source_machine_id,
+				enqueued_at, started_at, finished_at, updated_at, synced_at
+			) VALUES (?, ?, 'test', 'done', ?, ?, '2026-01-01T00:00:00Z', '2026-01-01T00:00:01Z', '2026-01-01T00:00:02Z', '2026-01-01T00:00:02Z', '2026-01-01T00:00:03Z')
+		`, repoB.ID, ref, jobUUID, peerMachineID)
+		require.NoError(t, err)
+		jobID, err := res.LastInsertId()
+		require.NoError(t, err)
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO reviews (
+				job_id, agent, output, structured_output, closed, uuid,
+				updated_by_machine_id, created_at, updated_at, synced_at, job_synced_at
+			) VALUES (?, 'test', 'o', ?, 1, ?, ?, '2026-01-01T00:00:02Z', '2026-01-01T00:00:04Z', NULL, '2026-01-01T00:00:03Z')
+		`, jobID, fixtureJSON, revUUID, bMachineID)
+		require.NoError(t, err)
+	}
+	require.NoError(t, tx.Commit())
+
+	// Add one unrelated review owned by Machine B after the 500 waiting closes.
+	ownJob := completeTestReview(t, dbB, repoB.ID, "own-after-500", nil)
+
+	worker := NewSyncWorker(dbB, config.SyncConfig{Enabled: true, PostgresURL: env.pgURL})
+	worker.pgPool = env.Pool
+	worker.running = true
+
+	// First manual sync hits the 20-batch cap on the 500 waiting peer closes and
+	// saves the review cursor; the second manual sync resumes past them and
+	// uploads the unrelated review.
+	firstStats, err := worker.SyncNow()
+	require.NoError(t, err)
+	assert.True(t, firstStats.UploadsRemaining)
+
+	secondStats, err := worker.SyncNow()
+	require.NoError(t, err)
+	assert.Equal(t, 1, secondStats.PushedReviews)
+
+	var pgCount int
+	require.NoError(t, env.Pool.pool.QueryRow(ctx, `SELECT COUNT(*) FROM reviews WHERE job_uuid = $1`, *ownJob.UUID).Scan(&pgCount))
+	assert.Equal(t, 1, pgCount)
 }

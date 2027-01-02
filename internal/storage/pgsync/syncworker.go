@@ -70,6 +70,7 @@ type SyncWorker struct {
 	skipInitialSync    bool  // when true, skip the immediate doSync on connect
 	working            bool  // protected by syncMu; requires a completed push and pull
 	passError          error // protected by syncMu; remote errors swallowed during push
+	resumeReviewJob    int64 // protected by syncMu; review scan after a capped manual push
 	resumeComments     int64 // protected by syncMu; comment scan after a capped manual push
 	onSyncFailed       func(string)
 	afterPullWrite     func()
@@ -550,9 +551,13 @@ func (w *SyncWorker) SyncNowWithProgress(parent context.Context, progressFn func
 	// Cap at 20 batches (500 items at 25/batch) to prevent infinite push loops
 	// if new jobs keep arriving during sync.
 	batchNum := 0
-	cur := pushCursor{comment: w.resumeComments, unsentJobs: make(map[int64]JobSyncMark), unsentReviews: make(map[int64]string)}
+	cur := pushCursor{reviewJob: w.resumeReviewJob, comment: w.resumeComments, unsentJobs: make(map[int64]JobSyncMark), unsentReviews: make(map[int64]string)}
+	resumedReviews := cur.reviewJob != 0
 	resumedComments := cur.comment != 0
+	w.resumeReviewJob = 0
 	w.resumeComments = 0
+	var stoppedReviewJob int64
+	reviewsPaused := false
 	batchLimit := maxPushBatches
 	for batchNum < batchLimit {
 		prevJob, prevReview, prevComment, prevRefused := cur.job, cur.reviewJob, cur.comment, len(cur.refusedComments)
@@ -574,17 +579,29 @@ func (w *SyncWorker) SyncNowWithProgress(parent context.Context, progressFn func
 		// A refused batch advances the scan and counts toward the push limit.
 		if pushed.Jobs == 0 && pushed.Reviews == 0 && pushed.Responses == 0 &&
 			(reportableSyncError(w.passError) || (cur.job == prevJob && cur.reviewJob == prevReview && cur.comment == prevComment && len(cur.refusedComments) == prevRefused)) {
-			if resumedComments && !reportableSyncError(w.passError) {
-				// Revisit comments that became eligible behind the saved cursor.
-				cur.comment = 0
-				resumedComments = false
-				continue
+			if !reportableSyncError(w.passError) {
+				if resumedReviews && !reviewsPaused {
+					// Revisit reviews that became eligible behind the saved cursor.
+					cur.reviewJob = 0
+					resumedReviews = false
+					continue
+				}
+				if resumedComments {
+					// Revisit comments that became eligible behind the saved cursor.
+					cur.comment = 0
+					resumedComments = false
+					continue
+				}
 			}
 			break
 		}
 		batchNum++
 		if batchNum == batchLimit && !cur.commentsStarted && !reportableSyncError(w.passError) {
-			// Give comments a bounded scan even when jobs fill the push budget.
+			// Give comments a bounded scan even when jobs or reviews fill the push budget.
+			if cur.reviewJob < math.MaxInt64 {
+				stoppedReviewJob = cur.reviewJob
+			}
+			reviewsPaused = true
 			cur.commentsStarted = true
 			cur.reviewJob = math.MaxInt64 // Leave remaining reviews for the next sync.
 			batchLimit += maxPushBatches
@@ -627,6 +644,11 @@ func (w *SyncWorker) SyncNowWithProgress(parent context.Context, progressFn func
 			return nil, fmt.Errorf("push: check remaining uploads: %w", err)
 		}
 		if batchNum >= maxPushBatches && stats.UploadsRemaining {
+			if stoppedReviewJob != 0 {
+				w.resumeReviewJob = stoppedReviewJob
+			} else if cur.reviewJob < math.MaxInt64 {
+				w.resumeReviewJob = cur.reviewJob
+			}
 			w.resumeComments = cur.comment
 		}
 	}
@@ -1222,7 +1244,9 @@ type pushCursor struct {
 func (cur *pushCursor) advanceReviews(reviews []SyncableReview, throughJobID int64) {
 	if len(reviews) < syncBatchSize {
 		// The query examined the whole range, including jobs without reviews.
-		cur.reviewJob = throughJobID
+		if throughJobID > cur.reviewJob {
+			cur.reviewJob = throughJobID
+		}
 	} else {
 		cur.reviewJob = reviews[len(reviews)-1].JobID
 	}
