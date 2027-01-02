@@ -233,11 +233,21 @@ scripts when web files change. If you installed the hooks before, rerun
 `prek install` to add the pre-push hook.
 
 ```bash
-brew install prek uv  # or use your preferred install method
+brew install mise prek uv  # or use your preferred install method
+mise settings set locked_scopes project  # changes your global mise settings, see below
 mise use --global npm:renovate@latest
 prek install          # install the pre-commit and pre-push hooks
 prek run --all-files --hook-stage pre-push  # run the push checks manually
 ```
+
+[mise](https://mise.jdx.dev/) installs the tools that `make lint`,
+`make api-generate`, and the other checks need, at the versions in `mise.lock`.
+After editing the tools in `mise.toml`, run `mise lock`.
+
+If your global mise config lists a tool with no lockfile entry, every `mise run`
+here fails, even if the tool is installed. To exempt your own tools, run
+`mise settings set locked_scopes project` once. This changes your global mise
+settings, so it applies in every repository.
 
 Use `make lint` when you explicitly want golangci-lint to apply fixes. Use
 `make markdown` to wrap prose in published Zensical pages at 80 columns while

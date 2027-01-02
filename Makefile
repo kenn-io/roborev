@@ -19,11 +19,7 @@ ACP_TEST_MODEL ?=
 CODEX_SKILL_EVAL_MODELS ?= gpt-5.6-sol
 
 # fastgcl builds custom-gcl: golangci-lint with the plugins in .custom-gcl.yml and a
-# faster engine. Each fastgcl release supports exactly one golangci-lint version,
-# so update both together.
-FASTGCL_VERSION := v0.0.6
-# CI reads the version through `make print-fastgcl-version` for its cache key.
-
+# faster engine. mise.toml sets the fastgcl version.
 CUSTOM_GCL := $(CURDIR)/.cache/golangci-lint/custom-gcl$(if $(filter Windows_NT,$(OS)),.exe)
 
 # Keep the golangci-lint cache per-checkout. The default user-global cache
@@ -48,7 +44,7 @@ override GOFLAGS += -trimpath
 endif
 export GOFLAGS
 
-.PHONY: build homebrew web-deps web-build web-dev web-test web-check web-typecheck web-lint web-format-check web-test-e2e web-assets-check web-embed web-restore web-release-check install clean test test-agent-setup test-git-isolation test-agentsview-cleanup test-codex-skill-eval test-review-quality-eval test-integration test-sandbox-integration test-acp-integration test-acp-integration-codex test-acp-integration-claude test-postgres test-all postgres-up postgres-down test-postgres-ci api-generate api-check api-breaking lint lint-ci markdown markdown-ci custom-gcl print-fastgcl-version check-actions check-renovate-config install-hooks docs-install docs-build docs-serve docs-preview docs-check docs-screenshots docs-assets-branch docs-generated-assets-branch check-links check-links-live
+.PHONY: build homebrew web-deps web-build web-dev web-test web-check web-typecheck web-lint web-format-check web-test-e2e web-assets-check web-embed web-restore web-release-check install clean test test-agent-setup test-git-isolation test-agentsview-cleanup test-codex-skill-eval test-review-quality-eval test-integration test-sandbox-integration test-acp-integration test-acp-integration-codex test-acp-integration-claude test-postgres test-all postgres-up postgres-down test-postgres-ci api-generate api-check api-breaking lint lint-ci markdown markdown-ci custom-gcl check-actions check-renovate-config install-hooks docs-install docs-build docs-serve docs-preview docs-check docs-screenshots docs-assets-branch docs-generated-assets-branch check-links check-links-live
 
 build: web-embed
 	@set -e; trap '$(MAKE) web-restore' EXIT; \
@@ -156,25 +152,10 @@ docs-generated-assets-branch:
 
 # Regenerate the checked-in OpenAPI document and public Go client.
 api-generate:
-	go generate ./pkg/client/generated
-	cd web && bun run generate
+	mise run api-generate
 
 api-check:
-	@set -e; tmp="$$(mktemp -d)"; trap 'chmod -R u+w "$$tmp"; rm -rf "$$tmp"' EXIT; \
-		mkdir -p "$$tmp/pkg/client/generated"; \
-		cp pkg/client/generated/config.yaml "$$tmp/pkg/client/generated/config.yaml"; \
-		cp pkg/client/generated/native_uuid_overlay.yaml "$$tmp/pkg/client/generated/native_uuid_overlay.yaml"; \
-		cp pkg/client/generated/raw_json_overlay.yaml "$$tmp/pkg/client/generated/raw_json_overlay.yaml"; \
-		cp pkg/client/generated/raw_responses.tmpl "$$tmp/pkg/client/generated/raw_responses.tmpl"; \
-		go run ./internal/daemon_client/openapi_generate -format yaml -o "$$tmp/pkg/client/openapi.yaml"; \
-		(cd "$$tmp/pkg/client/generated" && \
-			$(DOWNLOAD_RETRY) go run github.com/doordash-oss/oapi-codegen-dd/v3/cmd/oapi-codegen@v3.76.5 \
-				-config config.yaml ../openapi.yaml); \
-		diff -u pkg/client/openapi.yaml "$$tmp/pkg/client/openapi.yaml"; \
-		diff -ru --exclude=config.yaml --exclude=generate.go --exclude=native_uuid_overlay.yaml \
-			--exclude=raw_json_overlay.yaml --exclude=raw_responses.tmpl \
-			pkg/client/generated "$$tmp/pkg/client/generated"
-	cd web && bun run generate:check
+	mise run api-check
 
 # Fail when the committed OpenAPI contract introduces breaking changes for
 # existing clients relative to BASE_REF (default origin/main).
@@ -338,37 +319,32 @@ test-all: test-integration test-postgres
 lint: $(CUSTOM_GCL)
 	TMPDIR="$(CURDIR)/.cache/golangci-lint" TMP="$(CURDIR)/.cache/golangci-lint" "$(CUSTOM_GCL)" run --allow-serial-runners --fix ./...
 
-# Print the pinned fastgcl version.
-print-fastgcl-version:
-	@echo "$(FASTGCL_VERSION)"
-
 # Lint Go code without fixing (for CI)
 lint-ci: $(CUSTOM_GCL) lint-workflow-retries
 	TMPDIR="$(CURDIR)/.cache/golangci-lint" TMP="$(CURDIR)/.cache/golangci-lint" "$(CUSTOM_GCL)" run --allow-serial-runners ./...
 
 custom-gcl: $(CUSTOM_GCL)
 
-# The Makefile pins fastgcl.
-$(CUSTOM_GCL): .custom-gcl.yml Makefile
-	go run go.kenn.io/fastgcl@$(FASTGCL_VERSION) -destination "$(CURDIR)/.cache/golangci-lint" -name custom-gcl
+$(CUSTOM_GCL): .custom-gcl.yml mise.toml
+	GOOS= GOARCH= mise run custom-gcl -- "$(CURDIR)/.cache/golangci-lint"
 
 # Validate Renovate config.
 check-renovate-config:
 	@if ! command -v renovate-config-validator >/dev/null 2>&1; then \
-		echo "renovate-config-validator not found. Install with: mise use --global npm:renovate@latest" >&2; \
+		echo "renovate-config-validator not found. Install with: mise settings set locked_scopes project && mise use --global npm:renovate@latest" >&2; \
 		exit 1; \
 	fi
 	renovate-config-validator renovate.json
 
 # Validate GitHub Actions workflows.
 check-actions:
-	mise exec -- jactionlint --profile=correctness --no-online --shellcheck= --pyflakes=
+	mise run lint-actions
 
 # Check links in Markdown files. Links to roborev.io/docs are checked against
 # docs/, because the live site can lag behind main.
 check-links:
 	@if ! command -v lychee >/dev/null 2>&1; then \
-		echo "lychee not found. Install with: mise use --global lychee" >&2; \
+		echo "lychee not found. Install with: mise settings set locked_scopes project && mise use --global lychee" >&2; \
 		exit 1; \
 	fi
 	lychee --config lychee.toml --root-dir "$(CURDIR)" \
@@ -377,7 +353,7 @@ check-links:
 # Check links in Markdown files, with links to roborev.io/docs on the live site.
 check-links-live:
 	@if ! command -v lychee >/dev/null 2>&1; then \
-		echo "lychee not found. Install with: mise use --global lychee" >&2; \
+		echo "lychee not found. Install with: mise settings set locked_scopes project && mise use --global lychee" >&2; \
 		exit 1; \
 	fi
 	lychee --config lychee.toml --root-dir "$(CURDIR)" './**/*.md'
@@ -434,13 +410,10 @@ actions-lock-check-local: gh-actions-lock-install
 actions-lock-check: gh-actions-lock-install
 	gh actions-lock --verify
 
-# renovate: datasource=go depName=go.kenn.io/kit
-KIT_VERSION := v0.88.0
-
 .PHONY: lint-workflow-retries
 lint-workflow-retries:
-	GOOS= GOARCH= go run go.kenn.io/kit/cmd/kennlint@$(KIT_VERSION) workflow-retries
+	GOOS= GOARCH= mise run lint-workflow-retries
 
 .PHONY: install-scripts install-scripts-check
 install-scripts install-scripts-check:
-	GOOS= GOARCH= go run go.kenn.io/kit/cmd/kennlint@$(KIT_VERSION) install-scripts $(if $(filter install-scripts-check,$@),-check)
+	GOOS= GOARCH= mise run install-scripts $(if $(filter install-scripts-check,$@),-- -check)

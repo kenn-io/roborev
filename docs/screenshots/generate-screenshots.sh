@@ -216,7 +216,7 @@ fi
 ROBOREV_SCREENSHOT_ORIGIN="http://127.0.0.1:7374" \
 ROBOREV_SCREENSHOT_SETUP_ORIGIN="http://127.0.0.1:7376" \
 SCREENSHOT_DIR="$OUTPUT_DIR" \
-npx playwright test --config /screenshots/playwright.config.ts --output /tmp/test-results --reporter=list
+npm --prefix /screenshots run capture -- --output /tmp/test-results
 CAPTURED=$((CAPTURED + 3))
 
 # Cleanup

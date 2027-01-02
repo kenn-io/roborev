@@ -14,6 +14,8 @@
     "check": "bun run generate:check && bun run typecheck && bun run lint && bun run format:check",
     "test": "vitest run",
     "test:e2e": "bun run scripts/e2e.ts",
+    "test:e2e:web": "playwright test --config playwright.config.ts --grep-invert @local-session",
+    "test:e2e:local-session": "playwright test --config playwright.config.ts --grep @local-session",
     "build": "vite build",
     "assets:check": "bun run scripts/validate-assets.ts dist",
     "assets:embed": "bun run scripts/embed-assets.ts dist",

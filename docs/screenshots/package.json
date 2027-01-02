@@ -2,6 +2,10 @@
   "name": "roborev-docs-screenshots",
   "private": true,
   "type": "module",
+  "scripts": {
+    "browser:install": "playwright install --with-deps chromium",
+    "capture": "playwright test --config playwright.config.ts --reporter=list"
+  },
   "devDependencies": {
     "@playwright/test": "1.64.1"
   }

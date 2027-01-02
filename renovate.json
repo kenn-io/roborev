@@ -11,11 +11,6 @@
       "managerFilePatterns": ["/^internal/ghaction/ghaction\\.go$/"],
       "matchStrings": ["uses: (?<depName>actions/checkout)@(?<currentDigest>[a-f0-9]{40})\\s+# (?<currentValue>v\\S+)"],
       "datasourceTemplate": "github-tags"
-    },
-    {
-      "customType": "regex",
-      "managerFilePatterns": ["/^\\.github/workflows/ci\\.yml$/"],
-      "matchStrings": ["# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+PG_TAG=(?<currentValue>\\S+)"]
     }
   ],
   "osvVulnerabilityAlerts": true,
@@ -76,6 +71,13 @@
       "matchPackageNames": ["kenn-io/**", "github.com/kenn-io/**", "go.kenn.io/**", "@kenn-io/**"],
       "groupName": "kenn-io dependencies",
       "groupSlug": "kenn-io-dependencies"
+    },
+    {
+      "description": ["Each fastgcl release supports one golangci-lint version, set in .custom-gcl.yml. Update both together."],
+      "matchManagers": ["mise"],
+      "matchDepNames": ["go:go.kenn.io/fastgcl"],
+      "groupName": "golangci-lint",
+      "groupSlug": "golangci-lint"
     }
   ]
 }
