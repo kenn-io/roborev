@@ -27,16 +27,24 @@ func (b *Builder) WithBinaryEvidence(enabled bool) *Builder {
 	return &next
 }
 
+func diffOptionsForReviewType(reviewType string) git.DiffOptions {
+	return git.DiffOptions{
+		IgnoreAttributes: strings.EqualFold(strings.TrimSpace(reviewType), "security"),
+	}
+}
+
 // AppendBinaryEvidence writes the committed version of each binary file that
 // gitRef changes into a snapshot directory of target and appends a section
 // telling the reviewer where to read them. Bytes come from Git objects, never
 // the working tree. Text is returned unchanged when binary evidence is off or
 // no binary file changed. The caller runs cleanup after the agent finishes.
-func (b *Builder) AppendBinaryEvidence(text, gitRef string, excludes []string, target SnapshotTarget) (string, func(), error) {
+func (b *Builder) AppendBinaryEvidence(text, gitRef, reviewType string, excludes []string, target SnapshotTarget) (string, func(), error) {
 	if !b.binaryEvidence {
 		return text, nil, nil
 	}
-	changes, err := git.ChangedBinaryFiles(b.context(), b.repoPath, gitRef, excludes...)
+	changes, err := git.ChangedBinaryFilesWithOptions(
+		b.context(), b.repoPath, gitRef, diffOptionsForReviewType(reviewType), excludes...,
+	)
 	if err != nil || len(changes) == 0 {
 		return text, nil, err
 	}

@@ -214,7 +214,7 @@ func runSingle(
 	// Skip instead. A census failure leaves prompt building to report the
 	// Git error.
 	if census, censusErr := prompt.TakeReviewPathCensus(ctx, cfg.RepoPath, cfg.GitRef, excludes); censusErr == nil {
-		if emptyErr := census.Reviewable(ctx, settings.BinaryEvidence); emptyErr != nil {
+		if emptyErr := census.Reviewable(ctx, settings.BinaryEvidence, promptReviewType); emptyErr != nil {
 			result.Status = ResultSkipped
 			result.Skipped = true
 			result.SkipReason = emptyErr.Error()

@@ -340,7 +340,7 @@ func (b *Builder) BuildWithSnapshotTarget(
 	if err != nil {
 		return result, err
 	}
-	text, evidenceCleanup, err := b.AppendBinaryEvidence(text, gitRef, excludes, target)
+	text, evidenceCleanup, err := b.AppendBinaryEvidence(text, gitRef, reviewType, excludes, target)
 	if err != nil {
 		return result, err
 	}
@@ -864,7 +864,7 @@ func (b *Builder) buildSinglePrompt(sha string, contextCount int, agentName, rev
 	}
 	diff, err := git.GetDiffWithOptionsCtx(
 		b.context(), b.repoPath, sha,
-		git.DiffOptions{IgnoreAttributes: reviewType == "security"},
+		diffOptionsForReviewType(reviewType),
 		b.resolveExcludes(reviewType)...,
 	)
 	if err != nil {
@@ -956,7 +956,7 @@ func (b *Builder) buildRangePrompt(rangeRef string, contextCount int, agentName,
 	currentView := RangeSubjectContext{Count: len(commits), PullRequest: b.pullRequestContext(), Entries: entries}
 	diff, err := git.GetRangeDiffWithOptionsCtx(
 		b.context(), b.repoPath, rangeRef,
-		git.DiffOptions{IgnoreAttributes: reviewType == "security"},
+		diffOptionsForReviewType(reviewType),
 		b.resolveExcludes(reviewType)...,
 	)
 	if err != nil {

@@ -2168,53 +2168,28 @@ func untrackedDiff(ctx context.Context, repoPath, attrSource, list string) ([]by
 		return nil, nil
 	}
 
-	if attrSource != "" {
-		stageEnv, cleanup, err := tempStagingEnv(ctx, repoPath, false)
-		if err != nil {
-			return nil, err
-		}
-		defer cleanup()
-
-		add := newGitCmdContext(ctx, "--literal-pathspecs", "add", "--sparse",
-			"--pathspec-from-file=-", "--pathspec-file-nul")
-		add.Dir = repoPath
-		add.Env = append(add.Environ(), stageEnv...)
-		add.Stdin = strings.NewReader(paths.String())
-		if _, err := gitOutput(add); err != nil {
-			return nil, fmt.Errorf("git add untracked files: %w", err)
-		}
-
-		emptyTree, err := EmptyTree(ctx, repoPath)
-		if err != nil {
-			return nil, err
-		}
-		patch, err := reviewDiffOutputWithAttrSource(ctx, repoPath, attrSource, []string{"diff", "--cached", emptyTree}, stageEnv...)
-		if err != nil {
-			return nil, fmt.Errorf("git diff --cached untracked files: %w", err)
-		}
-		return patch, nil
-	}
-
-	indexEnv, removeIndex, err := tempIndex()
+	stageEnv, cleanup, err := tempStagingEnv(ctx, repoPath, false)
 	if err != nil {
-		return nil, fmt.Errorf("create temporary index: %w", err)
+		return nil, err
 	}
-	defer removeIndex()
+	defer cleanup()
 
-	// --sparse admits paths outside a sparse checkout, and the literal
-	// pathspecs keep names such as ":(glob)x" from being read as patterns.
-	add := newGitCmdContext(ctx, "--literal-pathspecs", "add", "--intent-to-add", "--sparse",
+	add := newGitCmdContext(ctx, "--literal-pathspecs", "add", "--sparse",
 		"--pathspec-from-file=-", "--pathspec-file-nul")
 	add.Dir = repoPath
-	add.Env = append(add.Environ(), indexEnv)
+	add.Env = append(add.Environ(), stageEnv...)
 	add.Stdin = strings.NewReader(paths.String())
 	if _, err := gitOutput(add); err != nil {
-		return nil, fmt.Errorf("git add --intent-to-add: %w", err)
+		return nil, fmt.Errorf("git add untracked files: %w", err)
 	}
 
-	patch, err := reviewDiffOutputWithAttrSource(ctx, repoPath, attrSource, []string{"diff"}, indexEnv)
+	emptyTree, err := EmptyTree(ctx, repoPath)
 	if err != nil {
-		return nil, fmt.Errorf("git diff untracked files: %w", err)
+		return nil, err
+	}
+	patch, err := reviewDiffOutputWithAttrSource(ctx, repoPath, attrSource, []string{"diff", "--cached", emptyTree}, stageEnv...)
+	if err != nil {
+		return nil, fmt.Errorf("git diff --cached untracked files: %w", err)
 	}
 	return patch, nil
 }
@@ -2387,19 +2362,26 @@ type BinaryChange struct {
 // not files and are skipped. A single merge commit is compared with its first
 // parent, including changes introduced by conflict resolution.
 func ChangedBinaryFiles(ctx context.Context, repoPath, gitRef string, extraExcludes ...string) ([]BinaryChange, error) {
+	return ChangedBinaryFilesWithOptions(ctx, repoPath, gitRef, DiffOptions{}, extraExcludes...)
+}
+
+// ChangedBinaryFilesWithOptions is ChangedBinaryFiles with explicit diff
+// options so binary detection uses the same .gitattributes policy as the
+// review diff (for example, ignoring attributes during security reviews).
+func ChangedBinaryFilesWithOptions(ctx context.Context, repoPath, gitRef string, opts DiffOptions, extraExcludes ...string) ([]BinaryChange, error) {
 	flags := []string{"--ignore-submodules=none", "--raw", "--numstat", "--no-renames", "--no-abbrev", "-z", "--"}
 	var args []string
 	var attrSource string
 	if IsRange(gitRef) {
 		args = append([]string{"diff", gitRef}, flags...)
-		attrSource = resolveAttrSource(ctx, repoPath, DiffOptions{}, func() string {
+		attrSource = resolveAttrSource(ctx, repoPath, opts, func() string {
 			return rangeAttrSource(ctx, repoPath, gitRef)
 		})
 	} else {
 		// A merge commit is compared with its first parent: the changes the
 		// merge brought in, including binary conflict resolutions.
 		args = append([]string{"show", "--root", gitRef, "--format=", "--diff-merges=first-parent"}, flags...)
-		attrSource = resolveAttrSource(ctx, repoPath, DiffOptions{}, func() string {
+		attrSource = resolveAttrSource(ctx, repoPath, opts, func() string {
 			base, err := CommitBaseCtx(ctx, repoPath, gitRef)
 			if err != nil {
 				return ""

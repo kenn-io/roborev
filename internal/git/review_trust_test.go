@@ -14,6 +14,9 @@ import (
 
 func TestReviewDiffsIgnoreBranchGitattributesDiffSuppression(t *testing.T) {
 	ctx := t.Context()
+	if !gitSupportsAttrSource(ctx) {
+		t.Skip("git binary does not support --attr-source (requires Git 2.42+)")
+	}
 	repo := NewTestRepo(t)
 	repo.WriteFile("base.txt", "hello\n")
 	repo.Run("add", "-A")
@@ -54,31 +57,70 @@ func TestReviewDiffsIgnoreBranchGitattributesDiffSuppression(t *testing.T) {
 
 func TestSecurityReviewDiffIgnoresBaseGitattributesButKeepsRealBinariesBinary(t *testing.T) {
 	ctx := t.Context()
+	if !gitSupportsAttrSource(ctx) {
+		t.Skip("git binary does not support --attr-source (requires Git 2.42+)")
+	}
 	repo := NewTestRepo(t)
-	repo.WriteFile(".gitattributes", "helper.py -diff\n")
+	repo.WriteFile(".gitattributes", "helper.py -diff\nutf16.txt diff\n")
 	repo.WriteFile("helper.py", "x = 1\n")
 	repo.WriteFile("image.bin", "PNG\x00\x01\x02v1")
+	repo.WriteFile("utf16.txt", "\xff\xfev\x001\x00\n\x00")
 	repo.Run("add", "-A")
-	repo.Run("commit", "-m", "base with -diff")
+	repo.Run("commit", "-m", "base with conflicting attributes")
 	base := repo.HeadSHA()
 
 	repo.WriteFile("helper.py", "x = 2\n")
 	repo.WriteFile("image.bin", "PNG\x00\x01\x02v2")
+	repo.WriteFile("utf16.txt", "\xff\xfev\x002\x00\n\x00")
 	repo.Run("add", "-A")
-	repo.Run("commit", "-m", "modify both")
+	repo.Run("commit", "-m", "modify all")
 	head := repo.HeadSHA()
 
 	opts := DiffOptions{IgnoreAttributes: true}
-	for name, fn := range map[string]func() (string, error){
-		"commit": func() (string, error) { return GetDiffWithOptionsCtx(ctx, repo.Dir, head, opts) },
-		"range":  func() (string, error) { return GetRangeDiffWithOptionsCtx(ctx, repo.Dir, base+".."+head, opts) },
+	for name, tc := range map[string]struct {
+		ref      string
+		diffFunc func(DiffOptions) (string, error)
+	}{
+		"commit": {
+			ref:      head,
+			diffFunc: func(o DiffOptions) (string, error) { return GetDiffWithOptionsCtx(ctx, repo.Dir, head, o) },
+		},
+		"range": {
+			ref: base + ".." + head,
+			diffFunc: func(o DiffOptions) (string, error) {
+				return GetRangeDiffWithOptionsCtx(ctx, repo.Dir, base+".."+head, o)
+			},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			diff, err := fn()
+			diff, err := tc.diffFunc(opts)
 			require.NoError(t, err)
 			assert.Contains(t, diff, "-x = 1")
 			assert.Contains(t, diff, "+x = 2")
 			assert.Contains(t, diff, "Binary files a/image.bin and b/image.bin differ")
+			assert.Contains(t, diff, "Binary files a/utf16.txt and b/utf16.txt differ")
+
+			// ChangedBinaryFilesWithOptions must match the security diff's
+			// attribute policy: utf16.txt (forced to text by base .gitattributes)
+			// is binary in security mode, while helper.py (marked -diff by base
+			// .gitattributes) is text and must not be classified as binary.
+			secBinaries, err := ChangedBinaryFilesWithOptions(ctx, repo.Dir, tc.ref, opts)
+			require.NoError(t, err)
+			secPaths := make([]string, 0, len(secBinaries))
+			for _, b := range secBinaries {
+				secPaths = append(secPaths, b.Path)
+			}
+			assert.ElementsMatch(t, []string{"image.bin", "utf16.txt"}, secPaths)
+
+			// Ordinary reviews honor trusted base attributes consistently for
+			// both diff and ChangedBinaryFiles.
+			defaultBinaries, err := ChangedBinaryFiles(ctx, repo.Dir, tc.ref)
+			require.NoError(t, err)
+			defaultPaths := make([]string, 0, len(defaultBinaries))
+			for _, b := range defaultBinaries {
+				defaultPaths = append(defaultPaths, b.Path)
+			}
+			assert.ElementsMatch(t, []string{"helper.py", "image.bin"}, defaultPaths)
 		})
 	}
 }
@@ -173,19 +215,63 @@ func TestAttrSourceCheckDoesNotCacheCanceledContext(t *testing.T) {
 	assert.False(t, gitSupportsAttrSource(canceled))
 	assert.Equal(t, int32(0), attrSourceSupport.Load(), "canceled probe must not populate cache")
 
-	// A subsequent live security diff must still ignore base .gitattributes.
+	// A subsequent live security diff must still ignore base .gitattributes
+	// when the installed Git supports --attr-source.
+	if gitSupportsAttrSource(t.Context()) {
+		repo := NewTestRepo(t)
+		repo.WriteFile(".gitattributes", "secret.py -diff\n")
+		repo.WriteFile("secret.py", "a = 1\n")
+		repo.Run("add", "-A")
+		repo.Run("commit", "-m", "base")
+		repo.WriteFile("secret.py", "a = 2\n")
+		repo.Run("add", "-A")
+		repo.Run("commit", "-m", "change")
+
+		diff, err := GetDiffWithOptionsCtx(t.Context(), repo.Dir, repo.HeadSHA(), DiffOptions{IgnoreAttributes: true})
+		require.NoError(t, err)
+		assert.Contains(t, diff, "+a = 2")
+	}
+}
+
+func TestDiffFallbackWithoutAttrSourceSupport(t *testing.T) {
+	ctx := t.Context()
+	prev := attrSourceSupport.Swap(1)
+	t.Cleanup(func() { attrSourceSupport.Store(prev) })
+
 	repo := NewTestRepo(t)
-	repo.WriteFile(".gitattributes", "secret.py -diff\n")
-	repo.WriteFile("secret.py", "a = 1\n")
+	repo.WriteFile("app.go", "package app\nconst v = 1\n")
+	repo.WriteFile("asset.bin", "PNG\x00v1")
 	repo.Run("add", "-A")
 	repo.Run("commit", "-m", "base")
-	repo.WriteFile("secret.py", "a = 2\n")
-	repo.Run("add", "-A")
-	repo.Run("commit", "-m", "change")
+	base := repo.HeadSHA()
 
-	diff, err := GetDiffWithOptionsCtx(t.Context(), repo.Dir, repo.HeadSHA(), DiffOptions{IgnoreAttributes: true})
+	assert.Empty(t, resolveAttrSource(ctx, repo.Dir, DiffOptions{IgnoreAttributes: true}, func() string { return base }))
+
+	repo.WriteFile("app.go", "package app\nconst v = 2\n")
+	repo.WriteFile("asset.bin", "PNG\x00v2")
+	repo.WriteFile("untracked.txt", "brand new\n")
+
+	dirtyDiff, err := GetDirtyDiffWithOptions(repo.Dir, DiffOptions{IgnoreAttributes: true})
 	require.NoError(t, err)
-	assert.Contains(t, diff, "+a = 2")
+	assert.Contains(t, dirtyDiff, "+const v = 2")
+	assert.Contains(t, dirtyDiff, "+brand new")
+
+	repo.Run("add", "-A")
+	repo.Run("commit", "-m", "update")
+	head := repo.HeadSHA()
+
+	commitDiff, err := GetDiffWithOptionsCtx(ctx, repo.Dir, head, DiffOptions{IgnoreAttributes: true})
+	require.NoError(t, err)
+	assert.Contains(t, commitDiff, "+const v = 2")
+
+	rangeDiff, err := GetRangeDiffWithOptionsCtx(ctx, repo.Dir, base+".."+head, DiffOptions{IgnoreAttributes: true})
+	require.NoError(t, err)
+	assert.Contains(t, rangeDiff, "+const v = 2")
+
+	binaries, err := ChangedBinaryFilesWithOptions(ctx, repo.Dir, base+".."+head, DiffOptions{IgnoreAttributes: true})
+	require.NoError(t, err)
+	require.Len(t, binaries, 1)
+	assert.Equal(t, "asset.bin", binaries[0].Path)
 }
 
 func TestDirtySecurityDiffPreservesCleanFiltersAndEOLWhileIgnoringDiffSuppression(t *testing.T) {
@@ -212,7 +298,9 @@ func TestDirtySecurityDiffPreservesCleanFiltersAndEOLWhileIgnoringDiffSuppressio
 	assert.NotContains(t, diff, "PLAINTEXT_UNTRACKED_SECRET", "dirty security diff must not bypass clean filter on untracked file")
 	assert.Contains(t, diff, "ENCRYPTED_V2_TOPSECRET", "cleaned blob diff should still appear")
 	assert.Contains(t, diff, "ENCRYPTED_UNTRACKED_SECRET", "cleaned untracked blob diff should still appear")
-	assert.Contains(t, diff, "+x = 2", "-diff attribute must still be ignored for security reviews")
+	if gitSupportsAttrSource(t.Context()) {
+		assert.Contains(t, diff, "+x = 2", "-diff attribute must still be ignored for security reviews")
+	}
 	assert.NotContains(t, diff, "crlf.txt", "unchanged CRLF file must not show as rewritten")
 
 	// Ordinary dirty reviews must also honor newly added clean filters in the

@@ -658,7 +658,7 @@ func runLocalReview(cmd *cobra.Command, repoPath string, gitRef, diffContent str
 		// pass. Skip instead. A census failure leaves prompt building to
 		// report the error.
 		if census, censusErr := prompt.TakeReviewPathCensus(ctx, repoPath, gitRef, excludes); censusErr == nil {
-			if empty := census.Reviewable(ctx, settings.BinaryEvidence); empty != nil {
+			if empty := census.Reviewable(ctx, settings.BinaryEvidence, reviewType); empty != nil {
 				fmt.Fprintf(out, "Skipped: %s\n", empty)
 				return nil
 			}

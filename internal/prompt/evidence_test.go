@@ -2,6 +2,7 @@ package prompt
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -140,4 +142,40 @@ func TestEvidenceFileNameTrimsLongNames(t *testing.T) {
 	assert.LessOrEqual(len(got), 255)
 	assert.True(utf8.ValidString(got), "trimming must not split a character")
 	assert.True(strings.HasSuffix(got, ".pdf"), got)
+}
+
+func TestSecurityBinaryEvidenceMatchesSecurityDiffWithBaseGitattributes(t *testing.T) {
+	if exec.CommandContext(t.Context(), "git", "--attr-source="+git.EmptyTreeSHA, "--version").Run() != nil {
+		t.Skip("git binary does not support --attr-source (requires Git 2.42+)")
+	}
+	repo := testutil.NewTestRepoWithCommit(t)
+	utf16V1 := "\xff\xfev\x001\x00\n\x00"
+	utf16V2 := "\xff\xfev\x002\x00\n\x00"
+	repo.CommitFiles(map[string]string{
+		".gitattributes": "utf16.txt diff\nhidden.py -diff\n",
+		"utf16.txt":      utf16V1,
+		"hidden.py":      "x = 1\n",
+	}, "base with conflicting attributes")
+	base := repo.HeadSHA()
+	head := repo.CommitFiles(map[string]string{
+		"utf16.txt": utf16V2,
+		"hidden.py": "x = 2\n",
+	}, "modify utf16 and hidden text")
+
+	builder := NewBuilderWithConfig(nil, &config.Config{}).
+		ForRepo(repo.Path(), 0).WithBinaryEvidence(true)
+	result, err := builder.BuildWithSnapshot(base+".."+head, 0, "test", "security", "", nil)
+	require.NoError(t, err)
+	require.NotNil(t, result.Cleanup)
+	t.Cleanup(result.Cleanup)
+
+	assert.Contains(t, result.Prompt, "+x = 2")
+	assert.Contains(t, result.Prompt, "Binary files a/utf16.txt and b/utf16.txt differ")
+	assert.Contains(t, result.Prompt, "## Committed review evidence")
+	assert.NotContains(t, result.Prompt, `"hidden.py" (`)
+
+	saved := savedEvidencePath(t, result.Prompt, "utf16.txt")
+	data, err := os.ReadFile(saved)
+	require.NoError(t, err)
+	assert.Equal(t, utf16V2, string(data))
 }

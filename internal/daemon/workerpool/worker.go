@@ -1644,7 +1644,7 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 	if !job.IsDirtyJob() && !job.UsesStoredPrompt() && job.Source != storage.JobSourceRebuttal {
 		excludes := reviewJobExcludes(ctx, job, settings, checkout.resolvedConfigRepoPath(), cfg)
 		var cleanup func()
-		reviewPrompt, cleanup, err = pb.AppendBinaryEvidence(reviewPrompt, job.GitRef, excludes, checkout.snapshotTarget)
+		reviewPrompt, cleanup, err = pb.AppendBinaryEvidence(reviewPrompt, job.GitRef, job.ReviewType, excludes, checkout.snapshotTarget)
 		if cleanup != nil {
 			defer cleanup()
 		}

@@ -44,12 +44,14 @@ func TakeReviewPathCensus(ctx context.Context, repoPath, gitRef string, excludes
 // its first parent, so a clean merge that brings in a binary file has evidence
 // even though its combined diff is empty. A failure to list binary files lets
 // the review run.
-func (c ReviewPathCensus) Reviewable(ctx context.Context, binaryEvidence bool) error {
+func (c ReviewPathCensus) Reviewable(ctx context.Context, binaryEvidence bool, reviewType string) error {
 	if len(c.Reviewed) > 0 || HasDependencyMetadataFiles(c.Total) {
 		return nil
 	}
 	if binaryEvidence {
-		changes, err := git.ChangedBinaryFiles(ctx, c.repoPath, c.Ref, c.excludes...)
+		changes, err := git.ChangedBinaryFilesWithOptions(
+			ctx, c.repoPath, c.Ref, diffOptionsForReviewType(reviewType), c.excludes...,
+		)
 		if err != nil || len(changes) > 0 {
 			return nil
 		}
