@@ -156,6 +156,18 @@ This means you can safely:
 The sync will never be left in an inconsistent state where it thinks data was
 synced but the target database doesn't have it.
 
+## Duplicate Machine ID Detection
+
+Each local SQLite database has a `machine_id` that identifies which computer
+authored synced jobs and reviews. If you copy `~/.roborev/reviews.db` to another
+machine and run both daemons against the same PostgreSQL server, they share a
+`machine_id` and can miss each other's updates.
+
+When PostgreSQL observes two active daemons syncing with the same `machine_id`
+within 24 hours, both daemons surface a warning in `roborev sync status`. Normal
+restarts of a single daemon do not trigger the warning, and the warning clears
+automatically once only one daemon has synced for 24 hours.
+
 ## See Also
 
 - [Configuration](/docs/configuration/) - Global configuration options

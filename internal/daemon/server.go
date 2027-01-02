@@ -4159,6 +4159,9 @@ func (s *Server) humaSyncStatus(
 		return nil, err
 	}
 	healthy, message := s.syncWorker.HealthCheck()
+	if warn := s.syncWorker.DuplicateMachineWarning(); warn != "" {
+		resp.Body.Warnings = append(resp.Body.Warnings, warn)
+	}
 	resp.Body.Enabled = true
 	resp.Body.Connected = healthy
 	resp.Body.Message = message
