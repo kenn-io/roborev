@@ -140,29 +140,43 @@ func BackfillSourceMachineID(db *storage.DB) error {
 	return nil
 }
 
-// ClearAllSyncedAt clears all synced_at timestamps in the database.
-// This is used when syncing to a new Postgres database to ensure
-// all data gets re-synced.
-func ClearAllSyncedAt(db *storage.DB) error {
-	// Clear synced_at on review_jobs
-	if _, err := db.Exec(`UPDATE review_jobs SET synced_at = NULL`); err != nil {
-		return fmt.Errorf("clear review_jobs synced_at: %w", err)
+// ClearOwnSyncedAt clears synced_at timestamps on rows owned by machineID (and
+// experiment definitions needed by machineID's own assignments). Rows owned by
+// other machines, including reviews that machineID only closed or reopened,
+// keep their synced_at markers untouched so switching PostgreSQL servers never
+// strands cached peer rows or replays an old close/reopen as a new edit.
+func ClearOwnSyncedAt(ctx context.Context, db *storage.DB, machineID uuid.UUID) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin clear own synced_at: %w", err)
 	}
-	// Clear synced_at on reviews
-	if _, err := db.Exec(`UPDATE reviews SET synced_at = NULL`); err != nil {
-		return fmt.Errorf("clear reviews synced_at: %w", err)
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `UPDATE review_jobs SET synced_at = NULL WHERE source_machine_id = ?`, machineID); err != nil {
+		return fmt.Errorf("clear own review_jobs synced_at: %w", err)
 	}
-	// Clear synced_at on responses
-	if _, err := db.Exec(`UPDATE responses SET synced_at = NULL`); err != nil {
-		return fmt.Errorf("clear responses synced_at: %w", err)
+	// Clear synced_at and job_synced_at only on reviews whose parent job is
+	// owned by machineID so re-pushes send full rows without turning an older
+	// close or reopen on another machine's review into a new local edit.
+	if _, err := tx.ExecContext(ctx, `UPDATE reviews SET synced_at = NULL, job_synced_at = NULL
+		WHERE job_id IN (SELECT id FROM review_jobs WHERE source_machine_id = ?)`, machineID); err != nil {
+		return fmt.Errorf("clear own reviews synced_at: %w", err)
 	}
-	if _, err := db.Exec(`UPDATE experiment_definitions SET synced_at = NULL`); err != nil {
-		return fmt.Errorf("clear experiment definitions synced_at: %w", err)
+	if _, err := tx.ExecContext(ctx, `UPDATE responses SET synced_at = NULL WHERE source_machine_id = ?`, machineID); err != nil {
+		return fmt.Errorf("clear own responses synced_at: %w", err)
 	}
-	if _, err := db.Exec(`UPDATE experiment_assignments SET synced_at = NULL`); err != nil {
-		return fmt.Errorf("clear experiment assignments synced_at: %w", err)
+	if _, err := tx.ExecContext(ctx, `UPDATE experiment_definitions SET synced_at = NULL
+		WHERE source_machine_id = ? OR EXISTS (
+			SELECT 1 FROM experiment_assignments a
+			WHERE a.experiment_id = experiment_definitions.experiment_id
+			  AND a.source_machine_id = ?
+		)`, machineID, machineID); err != nil {
+		return fmt.Errorf("clear own experiment definitions synced_at: %w", err)
 	}
-	return nil
+	if _, err := tx.ExecContext(ctx, `UPDATE experiment_assignments SET synced_at = NULL WHERE source_machine_id = ?`, machineID); err != nil {
+		return fmt.Errorf("clear own experiment assignments synced_at: %w", err)
+	}
+	return tx.Commit()
 }
 
 // BackfillRepoIdentities computes and sets identity for repos that don't have one.
@@ -742,15 +756,16 @@ func MarkReviewsSynced(db *storage.DB, reviews []SyncableReview) error {
 
 // SyncableResponse contains response data needed for sync
 type SyncableResponse struct {
-	ID              int64
-	UUID            uuid.UUID
-	JobID           int64
-	JobUUID         uuid.UUID
-	Responder       string
-	Response        string
-	Source          string
-	SourceMachineID uuid.UUID
-	CreatedAt       time.Time
+	ID                 int64
+	UUID               uuid.UUID
+	JobID              int64
+	JobUUID            uuid.UUID
+	JobSourceMachineID uuid.UUID
+	Responder          string
+	Response           string
+	Source             string
+	SourceMachineID    uuid.UUID
+	CreatedAt          time.Time
 }
 
 // GetCommentsToSync returns comments created locally that need to be pushed.
@@ -762,7 +777,7 @@ func GetCommentsToSync(db *storage.DB, machineID uuid.UUID, limit int) ([]Syncab
 func commentsToSync(db *storage.DB, machineID uuid.UUID, afterID int64, limit int) ([]SyncableResponse, error) {
 	rows, err := db.Query(`
 		SELECT
-			r.id, r.uuid, r.job_id, j.uuid,
+			r.id, r.uuid, r.job_id, j.uuid, COALESCE(j.source_machine_id, '00000000-0000-0000-0000-000000000000'),
 			r.responder, r.response, r.source, r.source_machine_id, r.created_at
 		FROM responses r
 		JOIN review_jobs j ON r.job_id = j.id
@@ -787,7 +802,7 @@ func commentsToSync(db *storage.DB, machineID uuid.UUID, afterID int64, limit in
 		var jobID sql.NullInt64
 
 		err := rows.Scan(
-			&r.ID, &r.UUID, &jobID, &r.JobUUID,
+			&r.ID, &r.UUID, &jobID, &r.JobUUID, &r.JobSourceMachineID,
 			&r.Responder, &r.Response, &r.Source, &r.SourceMachineID, &createdAt,
 		)
 		if err != nil {

@@ -1746,6 +1746,27 @@ func (p *PgPool) insertResponsesIndividually(ctx context.Context, responses []Sy
 	return success, firstErr
 }
 
+// ExistingJobUUIDs reports which of jobUUIDs are present in PostgreSQL review_jobs.
+func (p *PgPool) ExistingJobUUIDs(ctx context.Context, jobUUIDs []uuid.UUID) (map[uuid.UUID]struct{}, error) {
+	existing := make(map[uuid.UUID]struct{}, len(jobUUIDs))
+	if len(jobUUIDs) == 0 {
+		return existing, nil
+	}
+	rows, err := p.pool.Query(ctx, `SELECT uuid FROM review_jobs WHERE uuid = ANY($1::uuid[])`, jobUUIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		existing[id] = struct{}{}
+	}
+	return existing, rows.Err()
+}
+
 // JobWithPgIDs represents a job with its resolved PostgreSQL repo and commit IDs
 type JobWithPgIDs struct {
 	Job        SyncableJob

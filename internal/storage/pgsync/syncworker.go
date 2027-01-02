@@ -70,6 +70,7 @@ type SyncWorker struct {
 	skipInitialSync    bool  // when true, skip the immediate doSync on connect
 	working            bool  // protected by syncMu; requires a completed push and pull
 	passError          error // protected by syncMu; remote errors swallowed during push
+	resumeReviewJob    int64 // protected by syncMu; review scan after a capped manual push
 	resumeComments     int64 // protected by syncMu; comment scan after a capped manual push
 	onSyncFailed       func(string)
 	afterPullWrite     func()
@@ -550,9 +551,13 @@ func (w *SyncWorker) SyncNowWithProgress(parent context.Context, progressFn func
 	// Cap at 20 batches (500 items at 25/batch) to prevent infinite push loops
 	// if new jobs keep arriving during sync.
 	batchNum := 0
-	cur := pushCursor{comment: w.resumeComments, unsentJobs: make(map[int64]JobSyncMark), unsentReviews: make(map[int64]string)}
+	cur := pushCursor{reviewJob: w.resumeReviewJob, comment: w.resumeComments, unsentJobs: make(map[int64]JobSyncMark), unsentReviews: make(map[int64]string)}
+	resumedReviews := cur.reviewJob != 0
 	resumedComments := cur.comment != 0
+	w.resumeReviewJob = 0
 	w.resumeComments = 0
+	var stoppedReviewJob int64
+	reviewsPaused := false
 	batchLimit := maxPushBatches
 	for batchNum < batchLimit {
 		prevJob, prevReview, prevComment, prevRefused := cur.job, cur.reviewJob, cur.comment, len(cur.refusedComments)
@@ -574,17 +579,29 @@ func (w *SyncWorker) SyncNowWithProgress(parent context.Context, progressFn func
 		// A refused batch advances the scan and counts toward the push limit.
 		if pushed.Jobs == 0 && pushed.Reviews == 0 && pushed.Responses == 0 &&
 			(reportableSyncError(w.passError) || (cur.job == prevJob && cur.reviewJob == prevReview && cur.comment == prevComment && len(cur.refusedComments) == prevRefused)) {
-			if resumedComments && !reportableSyncError(w.passError) {
-				// Revisit comments that became eligible behind the saved cursor.
-				cur.comment = 0
-				resumedComments = false
-				continue
+			if !reportableSyncError(w.passError) {
+				if resumedReviews && !reviewsPaused {
+					// Revisit reviews that became eligible behind the saved cursor.
+					cur.reviewJob = 0
+					resumedReviews = false
+					continue
+				}
+				if resumedComments {
+					// Revisit comments that became eligible behind the saved cursor.
+					cur.comment = 0
+					resumedComments = false
+					continue
+				}
 			}
 			break
 		}
 		batchNum++
 		if batchNum == batchLimit && !cur.commentsStarted && !reportableSyncError(w.passError) {
-			// Give comments a bounded scan even when jobs fill the push budget.
+			// Give comments a bounded scan even when jobs or reviews fill the push budget.
+			if cur.reviewJob < math.MaxInt64 {
+				stoppedReviewJob = cur.reviewJob
+			}
+			reviewsPaused = true
 			cur.commentsStarted = true
 			cur.reviewJob = math.MaxInt64 // Leave remaining reviews for the next sync.
 			batchLimit += maxPushBatches
@@ -627,6 +644,11 @@ func (w *SyncWorker) SyncNowWithProgress(parent context.Context, progressFn func
 			return nil, fmt.Errorf("push: check remaining uploads: %w", err)
 		}
 		if batchNum >= maxPushBatches && stats.UploadsRemaining {
+			if stoppedReviewJob != 0 {
+				w.resumeReviewJob = stoppedReviewJob
+			} else if cur.reviewJob < math.MaxInt64 {
+				w.resumeReviewJob = cur.reviewJob
+			}
 			w.resumeComments = cur.comment
 		}
 	}
@@ -805,8 +827,15 @@ func (w *SyncWorker) connect(parent context.Context, timeout time.Duration) (_ b
 		return false, fmt.Errorf("get sync target ID: %w", err)
 	}
 
+	machineID, err := w.db.GetMachineID()
+	if err != nil {
+		pool.Close()
+		return false, fmt.Errorf("get machine ID: %w", err)
+	}
+
 	if lastTargetID != "" && lastTargetID != dbIDText {
-		// Different database - clear all synced_at and pull cursors for full re-sync
+		// Different database - clear this machine's synced_at markers and pull
+		// cursors so its own history uploads without disturbing cached peer rows.
 		oldID, newID := lastTargetID, dbIDText
 		if len(oldID) > 8 {
 			oldID = oldID[:8]
@@ -814,10 +843,10 @@ func (w *SyncWorker) connect(parent context.Context, timeout time.Duration) (_ b
 		if len(newID) > 8 {
 			newID = newID[:8]
 		}
-		log.Printf("Sync: detected new Postgres database (was %s, now %s), clearing sync state for full re-sync", oldID, newID)
-		if err := ClearAllSyncedAt(w.db); err != nil {
+		log.Printf("Sync: detected new Postgres database (was %s, now %s), clearing own sync state for re-sync", oldID, newID)
+		if err := ClearOwnSyncedAt(ctx, w.db, machineID); err != nil {
 			pool.Close()
-			return false, fmt.Errorf("clear synced_at: %w", err)
+			return false, fmt.Errorf("clear own synced_at: %w", err)
 		}
 		// Also clear pull cursors so we pull all data from the new database
 		for _, key := range []string{
@@ -840,12 +869,6 @@ func (w *SyncWorker) connect(parent context.Context, timeout time.Duration) (_ b
 	}
 
 	// Register this machine
-	machineID, err := w.db.GetMachineID()
-	if err != nil {
-		pool.Close()
-		return false, fmt.Errorf("get machine ID: %w", err)
-	}
-
 	dup, err := pool.RegisterMachineInstance(ctx, machineID, w.cfg.MachineName, w.ensureInstanceID())
 	if err != nil {
 		pool.Close()
@@ -1221,7 +1244,9 @@ type pushCursor struct {
 func (cur *pushCursor) advanceReviews(reviews []SyncableReview, throughJobID int64) {
 	if len(reviews) < syncBatchSize {
 		// The query examined the whole range, including jobs without reviews.
-		cur.reviewJob = throughJobID
+		if throughJobID > cur.reviewJob {
+			cur.reviewJob = throughJobID
+		}
 	} else {
 		cur.reviewJob = reviews[len(reviews)-1].JobID
 	}
@@ -1340,6 +1365,15 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		}
 	}
 	if len(reviews) > 0 {
+		ready, _, err := filterExistingPeerJobs(ctx, pool, machineID, reviews, func(r SyncableReview) (uuid.UUID, uuid.UUID) {
+			return r.JobSourceMachineID, r.JobUUID
+		})
+		if err != nil {
+			return stats, fmt.Errorf("check peer jobs for reviews: %w", &syncSourceError{err})
+		}
+		reviews = ready
+	}
+	if len(reviews) > 0 {
 		success, err := pool.BatchUpsertReviews(ctx, reviews)
 		if err != nil {
 			return stats, fmt.Errorf("batch upsert reviews: %w", &syncSourceError{err})
@@ -1388,6 +1422,18 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	}
 
 	if len(responses) > 0 {
+		ready, deferred, err := filterExistingPeerJobs(ctx, pool, machineID, responses, func(r SyncableResponse) (uuid.UUID, uuid.UUID) {
+			return r.JobSourceMachineID, r.JobUUID
+		})
+		if err != nil {
+			return stats, fmt.Errorf("check peer jobs for comments: %w", &syncSourceError{err})
+		}
+		for _, r := range deferred {
+			cur.refusedComments[r.ID] = struct{}{}
+		}
+		responses = ready
+	}
+	if len(responses) > 0 {
 		success, err := pool.BatchInsertResponses(ctx, responses)
 		if err != nil {
 			if !syncDataError(err) || w.passError == nil {
@@ -1414,6 +1460,52 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	}
 
 	return stats, nil
+}
+
+// filterExistingPeerJobs splits items into those whose parent job is either
+// owned by machineID or already present on PostgreSQL, and those waiting for
+// another machine to upload its job to the current server.
+func filterExistingPeerJobs[T any](
+	ctx context.Context,
+	pool *PgPool,
+	machineID uuid.UUID,
+	items []T,
+	jobOwner func(T) (owner uuid.UUID, jobUUID uuid.UUID),
+) ([]T, []T, error) {
+	var foreign []uuid.UUID
+	seen := make(map[uuid.UUID]struct{})
+	for _, item := range items {
+		owner, jobUUID := jobOwner(item)
+		if owner == machineID {
+			continue
+		}
+		if _, ok := seen[jobUUID]; !ok {
+			seen[jobUUID] = struct{}{}
+			foreign = append(foreign, jobUUID)
+		}
+	}
+	if len(foreign) == 0 {
+		return items, nil, nil
+	}
+	existing, err := pool.ExistingJobUUIDs(ctx, foreign)
+	if err != nil {
+		return nil, nil, err
+	}
+	ready := make([]T, 0, len(items))
+	var deferred []T
+	for _, item := range items {
+		owner, jobUUID := jobOwner(item)
+		if owner == machineID {
+			ready = append(ready, item)
+			continue
+		}
+		if _, ok := existing[jobUUID]; ok {
+			ready = append(ready, item)
+		} else {
+			deferred = append(deferred, item)
+		}
+	}
+	return ready, deferred, nil
 }
 
 // pushExperimentAssignments uploads every unsynced assignment, oldest first.

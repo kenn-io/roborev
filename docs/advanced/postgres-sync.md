@@ -137,24 +137,36 @@ the next connection attempt.
 
 ## Changing Sync Servers
 
-When you change the `postgres_url` to a different server or reset the database,
-roborev automatically detects this and performs a full resync:
+When you change `postgres_url` to a different server or reset the database,
+roborev automatically detects the change and resyncs this machine's own history:
 
 - Each PostgreSQL database has a unique identifier stored in a `sync_metadata`
-    table
-- On connection, roborev compares this ID with the last synced database
-- If different, all local `synced_at` timestamps and pull cursors are cleared
-- This triggers a complete bidirectional sync: all local data is pushed, and all
-    remote data is pulled
+    table.
+- On connection, roborev compares this ID with the last synced database.
+- If different, roborev clears pull cursors and resets `synced_at` only on rows
+    owned by this machine (its own jobs, reviews, comments, experiment
+    assignments, and the experiment definitions those assignments use).
+- Sync uploads this machine's own history to the new server and pulls all remote
+    data from it.
 
-This means you can safely:
+Cached reviews and comments pulled earlier from other machines stay untouched
+locally and are not uploaded on a server switch, even if this machine previously
+closed or reopened one of those reviews. Comments and closes on another
+machine's review stay local until that machine has synced to the new server.
 
-- Switch between PostgreSQL servers (e.g., dev to prod)
-- Reset/recreate your PostgreSQL database
-- Sync the same local database to multiple PostgreSQL instances over time
+If you need to move the history of a machine that no longer exists to a new
+PostgreSQL server, copy the PostgreSQL database directly with `pg_dump` and
+`pg_restore`.
 
-The sync will never be left in an inconsistent state where it thinks data was
-synced but the target database doesn't have it.
+This lets you switch between PostgreSQL servers (for example, dev to prod)
+without uploading other machines' cached history, or reset and recreate your
+PostgreSQL database and let each active machine re-upload its own history.
+
+Known limit: if the connection breaks just before PostgreSQL's confirmation
+arrives, a local close or reopen can be sent again on a later sync. After
+switching servers and switching back, that replay can undo a newer decision by
+the review's owner (on earlier versions, that replay stayed hidden until the
+parent job changed).
 
 ## Duplicate Machine ID Detection
 
