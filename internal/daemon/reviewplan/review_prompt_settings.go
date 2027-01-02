@@ -9,4 +9,8 @@ import (
 type SuppliedReviewSnapshot struct {
 	daemonapi.SuppliedReviewSettings
 	Execution ExperimentJobPlan `json:"execution"`
+	// Instructions use the key MemberInstructionSuffix reads for every panel.
+	Instructions string `json:"instructions,omitempty"`
+	// BuiltPrompt marks a prompt roborev built, which it may split by file.
+	BuiltPrompt bool `json:"built_prompt,omitzero"`
 }

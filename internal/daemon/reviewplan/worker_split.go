@@ -4,7 +4,7 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-// SplitReviewReason is the skip reason of a CI panel member replaced by
+// SplitReviewReason is the skip reason of a panel member replaced by
 // reviews of parts of its diff.
 const SplitReviewReason = "split into smaller reviews: the agent could not read the whole change"
 
