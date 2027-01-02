@@ -213,6 +213,45 @@ func TestReviewDiffsDecodeUTF16WhenDriverSetsBinaryFalse(t *testing.T) {
 	}
 }
 
+func TestReviewDiffsUTF16EncodingOnlyChangeWithBinaryFalse(t *testing.T) {
+	ctx := t.Context()
+	repo := NewTestRepo(t)
+	// When only the byte order or BOM changes under a binary=false driver,
+	// both sides decode to the same text. roborev must replace the raw
+	// NUL-containing hunk with a short readable notice rather than falling back
+	// to raw UTF-16 bytes.
+	repo.Run("config", "diff.u16.binary", "false")
+	repo.WriteFile(".gitattributes", "*.u16 diff=u16\n")
+	repo.WriteFile("strings.u16", encodeUTF16LE("same text\n"))
+	repo.Run("add", "-A")
+	repo.Run("commit", "-m", "base utf16le")
+	base := repo.HeadSHA()
+
+	repo.WriteFile("strings.u16", encodeUTF16BE("same text\n"))
+	dirty, err := GetDirtyDiff(repo.Dir)
+	require.NoError(t, err)
+
+	repo.Run("add", "-A")
+	repo.Run("commit", "-m", "switch to utf16be with same text")
+	head := repo.HeadSHA()
+
+	commitDiff, err := GetDiffCtx(ctx, repo.Dir, head)
+	require.NoError(t, err)
+	rangeDiff, err := GetRangeDiffCtx(ctx, repo.Dir, base+".."+head)
+	require.NoError(t, err)
+
+	for name, diff := range map[string]string{
+		"dirty":  dirty,
+		"commit": commitDiff,
+		"range":  rangeDiff,
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Contains(t, diff, "Encoding or BOM changed")
+			assert.NotContains(t, diff, "\x00", "encoding-only change must not leak raw NUL bytes")
+		})
+	}
+}
+
 func TestReviewDiffsWorkingTreeEncodingDoesNotGarbleCommittedUTF8(t *testing.T) {
 	ctx := t.Context()
 	repo := NewTestRepo(t)
