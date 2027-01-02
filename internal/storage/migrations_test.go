@@ -524,3 +524,129 @@ func TestTokenCostLookupRecheckResetMigration(t *testing.T) {
 		assert.False(t, ParseSQLiteTime(next).After(time.Now()))
 	}
 }
+
+func TestLocalRebaseOverrideMigration(t *testing.T) {
+	t.Parallel()
+	t.Run("from version 31", func(t *testing.T) {
+		t.Parallel()
+		assert := assert.New(t)
+		db := openDBAtVersion(t, 31)
+
+		hasOwnerRef, err := hasColumn(t.Context(), db, "review_jobs", "owner_git_ref")
+		require.NoError(t, err)
+		assert.False(hasOwnerRef)
+		hasOwnerCommit, err := hasColumn(t.Context(), db, "review_jobs", "owner_commit_id")
+		require.NoError(t, err)
+		assert.False(hasOwnerCommit)
+
+		require.NoError(t, db.RunSchemaMigrations(t.Context(), SchemaMigrations))
+		// Re-applying the migration directly must be idempotent.
+		require.NoError(t, migrateLocalRebaseOverride(t.Context(), db))
+
+		hasOwnerRef, err = hasColumn(t.Context(), db, "review_jobs", "owner_git_ref")
+		require.NoError(t, err)
+		assert.True(hasOwnerRef)
+		hasOwnerCommit, err = hasColumn(t.Context(), db, "review_jobs", "owner_commit_id")
+		require.NoError(t, err)
+		assert.True(hasOwnerCommit)
+		assert.Contains(appliedVersions(t, db), 32)
+		assert.Contains(appliedVersions(t, db), 33)
+	})
+
+	t.Run("from reverted version 32", func(t *testing.T) {
+		t.Parallel()
+		assert := assert.New(t)
+		db := openDBAtVersion(t, 31)
+
+		// Simulate a database that upgraded through reverted #2947's version 32.
+		_, err := db.ExecContext(t.Context(), `
+			ALTER TABLE reviews ADD COLUMN closed_updated_at TEXT;
+			ALTER TABLE reviews ADD COLUMN closed_updated_by_machine_id TEXT;
+			INSERT INTO schema_migrations (version, name, applied_at)
+			VALUES (32, 'review close-state timestamps', '2026-01-01T00:00:00Z');
+		`)
+		require.NoError(t, err)
+
+		require.NoError(t, db.RunSchemaMigrations(t.Context(), SchemaMigrations))
+
+		hasOwnerRef, err := hasColumn(t.Context(), db, "review_jobs", "owner_git_ref")
+		require.NoError(t, err)
+		assert.True(hasOwnerRef)
+		hasOwnerCommit, err := hasColumn(t.Context(), db, "review_jobs", "owner_commit_id")
+		require.NoError(t, err)
+		assert.True(hasOwnerCommit)
+		assert.Contains(appliedVersions(t, db), 33)
+	})
+}
+
+func TestOpenUpgradesPreMigrationDBWithDuplicateWindowsRepoPaths(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	path := filepath.Join(t.TempDir(), "reviews.db")
+
+	raw, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	previous := &DB{DB: raw}
+	_, err = previous.ExecContext(t.Context(), schema)
+	require.NoError(t, err)
+	require.NoError(t, previous.migrate())
+
+	hasOwnerCommit, err := hasColumn(t.Context(), previous, "review_jobs", "owner_commit_id")
+	require.NoError(t, err)
+	require.False(t, hasOwnerCommit, "pre-migration database must not have owner_commit_id yet")
+
+	const (
+		sourceRepoID   = int64(1)
+		targetRepoID   = int64(2)
+		sourceCommitID = int64(10)
+		targetCommitID = int64(20)
+		sourceJobID    = int64(100)
+		targetJobID    = int64(200)
+	)
+	_, err = previous.ExecContext(t.Context(), `
+		INSERT INTO repos (id, root_path, name, identity)
+		VALUES
+			(?, 'C:\workspace\repo', 'repo', 'https://github.com/example/repo.git'),
+			(?, 'C:/workspace/repo', 'repo', NULL)
+	`, sourceRepoID, targetRepoID)
+	require.NoError(t, err)
+	_, err = previous.ExecContext(t.Context(), `
+		INSERT INTO commits (id, repo_id, sha, author, subject, timestamp)
+		VALUES
+			(?, ?, 'abc123', 'A', 'source commit', '2024-01-01T00:00:00Z'),
+			(?, ?, 'abc123', 'A', 'target commit', '2024-01-01T00:00:00Z')
+	`, sourceCommitID, sourceRepoID, targetCommitID, targetRepoID)
+	require.NoError(t, err)
+	_, err = previous.ExecContext(t.Context(), `
+		INSERT INTO review_jobs (id, repo_id, commit_id, git_ref, agent, status)
+		VALUES
+			(?, ?, ?, 'abc123', 'codex', 'done'),
+			(?, ?, ?, 'abc123', 'codex', 'done')
+	`, sourceJobID, sourceRepoID, sourceCommitID, targetJobID, targetRepoID, targetCommitID)
+	require.NoError(t, err)
+	_, err = previous.ExecContext(t.Context(), `
+		INSERT INTO responses (id, commit_id, job_id, responder, response)
+		VALUES (1, ?, ?, 'codex', 'source response')
+	`, sourceCommitID, sourceJobID)
+	require.NoError(t, err)
+	require.NoError(t, raw.Close())
+
+	db, err := Open(path)
+	require.NoError(t, err)
+	defer db.Close()
+
+	var repoCount int
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM repos`).Scan(&repoCount))
+	assert.Equal(1, repoCount)
+
+	var jobRepoID, jobCommitID int64
+	require.NoError(t, db.QueryRowContext(t.Context(),
+		`SELECT repo_id, commit_id FROM review_jobs WHERE id = ?`, sourceJobID).
+		Scan(&jobRepoID, &jobCommitID))
+	assert.Equal(targetRepoID, jobRepoID)
+	assert.Equal(targetCommitID, jobCommitID)
+
+	hasOwnerCommit, err = hasColumn(t.Context(), db, "review_jobs", "owner_commit_id")
+	require.NoError(t, err)
+	assert.True(hasOwnerCommit)
+}

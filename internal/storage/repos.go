@@ -627,11 +627,15 @@ func (db *DB) MergeRepos(sourceRepoID, targetRepoID int64) (int64, error) {
 
 	// Keep the target's commit for shared SHAs. Legacy comments reference
 	// commits directly, while job comments follow their existing job IDs.
-	for _, table := range []string{"review_jobs", "responses"} {
+	for _, ref := range []struct{ table, col string }{
+		{"review_jobs", "commit_id"},
+		{"review_jobs", "owner_commit_id"},
+		{"responses", "commit_id"},
+	} {
 		_, err = conn.ExecContext(ctx, `
-			UPDATE `+table+` SET commit_id = dst.id
+			UPDATE `+ref.table+` SET `+ref.col+` = dst.id
 			FROM commits AS src JOIN commits AS dst ON dst.sha = src.sha
-			WHERE src.repo_id = ? AND dst.repo_id = ? AND commit_id = src.id`, sourceRepoID, targetRepoID)
+			WHERE src.repo_id = ? AND dst.repo_id = ? AND `+ref.col+` = src.id`, sourceRepoID, targetRepoID)
 		if err != nil {
 			return 0, err
 		}

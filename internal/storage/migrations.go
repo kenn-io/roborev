@@ -69,6 +69,35 @@ var SchemaMigrations = []schemaMigration{
 	{29, "CI metrics export posted index", migrateCIPanelPostedIndex},
 	{30, "dropped attempt cost coverage", migrateDroppedAttemptCost},
 	{31, "restore missing lookup indexes", migrateMissingLookupIndexes},
+	// Version 32 was briefly shipped on main by reverted #2947; keep it as a
+	// no-op so databases that ran that build still advance to 33.
+	{32, "retired (reverted #2947 close-state timestamps)", migrateNoop},
+	{33, "local rebase override columns", migrateLocalRebaseOverride},
+}
+
+func migrateNoop(context.Context, *DB) error {
+	return nil
+}
+
+func migrateLocalRebaseOverride(ctx context.Context, db *DB) error {
+	for _, col := range []struct {
+		name string
+		def  string
+	}{
+		{"owner_git_ref", "TEXT"},
+		{"owner_commit_id", "INTEGER REFERENCES commits(id)"},
+	} {
+		exists, err := hasColumn(ctx, db, "review_jobs", col.name)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			if _, err := db.ExecContext(ctx, "ALTER TABLE review_jobs ADD COLUMN "+col.name+" "+col.def); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func migrateMissingLookupIndexes(ctx context.Context, db *DB) error {
