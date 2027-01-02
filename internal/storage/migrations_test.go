@@ -524,3 +524,27 @@ func TestTokenCostLookupRecheckResetMigration(t *testing.T) {
 		assert.False(t, ParseSQLiteTime(next).After(time.Now()))
 	}
 }
+
+func TestLocalRebaseOverrideMigration(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	db := openDBAtVersion(t, 31)
+
+	hasOwnerRef, err := hasColumn(t.Context(), db, "review_jobs", "owner_git_ref")
+	require.NoError(t, err)
+	assert.False(hasOwnerRef)
+	hasOwnerCommit, err := hasColumn(t.Context(), db, "review_jobs", "owner_commit_id")
+	require.NoError(t, err)
+	assert.False(hasOwnerCommit)
+
+	require.NoError(t, db.RunSchemaMigrations(t.Context(), SchemaMigrations))
+	// Re-applying the migration directly must be idempotent.
+	require.NoError(t, migrateLocalRebaseOverride(t.Context(), db))
+
+	hasOwnerRef, err = hasColumn(t.Context(), db, "review_jobs", "owner_git_ref")
+	require.NoError(t, err)
+	assert.True(hasOwnerRef)
+	hasOwnerCommit, err = hasColumn(t.Context(), db, "review_jobs", "owner_commit_id")
+	require.NoError(t, err)
+	assert.True(hasOwnerCommit)
+}

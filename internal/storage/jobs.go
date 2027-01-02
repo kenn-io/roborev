@@ -1819,7 +1819,7 @@ func (db *DB) ReenqueueJobWithRequest(
 	// the same reason.
 	result, err := conn.ExecContext(ctx, `
 		UPDATE review_jobs
-		SET status = 'queued', budget_routing_locked = 0, enqueued_at = ?, source_machine_id = ?, worker_id = NULL, started_at = NULL, finished_at = NULL, error = NULL, retry_count = 0, session_id = NULL, session_resumed = 0, resume_source_job_uuid = NULL, token_usage = NULL, command_line = NULL, `+resetAgentInvocationSQL+`, rubric_sha256 = NULL, synced_at = NULL,
+		SET status = 'queued', budget_routing_locked = 0, enqueued_at = ?, source_machine_id = ?, worker_id = NULL, started_at = NULL, finished_at = NULL, error = NULL, retry_count = 0, session_id = NULL, session_resumed = 0, resume_source_job_uuid = NULL, token_usage = NULL, command_line = NULL, `+resetAgentInvocationSQL+`, rubric_sha256 = NULL, synced_at = NULL, owner_git_ref = NULL, owner_commit_id = NULL,
 		    agent = CASE WHEN ? THEN ? WHEN budget_original_agent != '' THEN budget_original_agent ELSE agent END,
 		    model = ?, provider = ?,
 		    reasoning = CASE WHEN ? THEN ? ELSE reasoning END,
@@ -2552,9 +2552,18 @@ func (db *DB) GetJobCounts() (queued, running, done, failed, canceled, applied, 
 // UpdateJobBranch sets the branch field for a job that doesn't have one.
 // This is used to backfill the branch when it's derived from git.
 // Only updates if the current branch is NULL or empty.
+// Locally owned rows are marked for sync so the backfilled branch reaches PostgreSQL.
 // Returns the number of rows affected (0 if branch was already set or job not found, 1 if updated).
 func (db *DB) UpdateJobBranch(jobID int64, branch string) (int64, error) {
-	result, err := db.Exec(`UPDATE review_jobs SET branch = ? WHERE id = ? AND (branch IS NULL OR branch = '')`, branch, jobID)
+	now := PreciseTimestampAt(time.Now())
+	result, err := db.Exec(`
+		UPDATE review_jobs
+		SET branch = ?,
+			updated_at = CASE WHEN ? != '' AND source_machine_id = (SELECT value FROM sync_state WHERE key = 'machine_id')
+				THEN ? ELSE updated_at END,
+			synced_at = CASE WHEN ? != '' AND source_machine_id = (SELECT value FROM sync_state WHERE key = 'machine_id')
+				THEN NULL ELSE synced_at END
+		WHERE id = ? AND (branch IS NULL OR branch = '')`, branch, branch, now, branch, jobID)
 	if err != nil {
 		return 0, err
 	}
@@ -2566,19 +2575,42 @@ func (db *DB) UpdateJobBranch(jobID int64, branch string) (int64, error) {
 // If a job has a stored patch_id that differs from the provided one,
 // that job is skipped (the commit's content changed).
 // Supplied-prompt reviews keep their original revision even for identical patches.
-// Returns the number of rows updated.
+// Peer-owned jobs preserve the owner's commit mapping in owner_git_ref and
+// owner_commit_id so local rebases survive pulls without overwriting the owner's
+// commit mapping. Returns the number of rows updated.
 func (db *DB) RemapJobGitRef(
 	repoID int64, oldSHA, newSHA, patchID string, newCommitID int64,
 ) (int, error) {
-	now := time.Now().Format(time.RFC3339)
+	if oldSHA == newSHA {
+		return 0, nil
+	}
+	now := PreciseTimestampAt(time.Now())
 	result, err := db.Exec(`
 		UPDATE review_jobs
-		SET git_ref = ?, commit_id = ?, patch_id = ?, updated_at = ?
+		SET owner_git_ref = CASE
+				WHEN source_machine_id IS NOT NULL AND source_machine_id != (SELECT value FROM sync_state WHERE key = 'machine_id')
+				THEN CASE WHEN owner_git_ref = ? THEN NULL ELSE COALESCE(owner_git_ref, git_ref) END
+				ELSE NULL
+			END,
+			owner_commit_id = CASE
+				WHEN source_machine_id IS NOT NULL AND source_machine_id != (SELECT value FROM sync_state WHERE key = 'machine_id')
+				THEN CASE WHEN owner_git_ref = ? THEN NULL ELSE COALESCE(owner_commit_id, commit_id) END
+				ELSE NULL
+			END,
+			git_ref = ?, commit_id = ?, patch_id = ?,
+			updated_at = CASE
+				WHEN source_machine_id IS NULL OR source_machine_id = (SELECT value FROM sync_state WHERE key = 'machine_id')
+				THEN ? ELSE updated_at
+			END,
+			synced_at = CASE
+				WHEN source_machine_id = (SELECT value FROM sync_state WHERE key = 'machine_id')
+				THEN NULL ELSE synced_at
+			END
 		WHERE git_ref = ? AND repo_id = ?
 		AND status != 'running'
 		AND COALESCE(source, '') != ?
 		AND (patch_id IS NULL OR patch_id = '' OR patch_id = ?)
-	`, newSHA, newCommitID, NullString(patchID), now, oldSHA, repoID, JobSourceReviewPrompt, patchID)
+	`, newSHA, newSHA, newSHA, newCommitID, NullString(patchID), now, oldSHA, repoID, JobSourceReviewPrompt, patchID)
 	if err != nil {
 		return 0, fmt.Errorf("remap job git_ref: %w", err)
 	}
@@ -2618,6 +2650,9 @@ func (db *DB) remapJobs(
 	jobID int64, waiting []int64, repoID int64, oldSHA, newSHA, patchID string,
 	author, subject string, timestamp time.Time,
 ) (remapped int, running []int64, err error) {
+	if oldSHA == newSHA {
+		return 0, nil, nil
+	}
 	except, err := json.Marshal(waiting)
 	if err != nil {
 		return 0, nil, fmt.Errorf("encode waiting jobs: %w", err)
@@ -2679,20 +2714,38 @@ func (db *DB) remapJobs(
 		return 0, nil, fmt.Errorf("find commit: %w", err)
 	}
 
-	now := time.Now().Format(time.RFC3339)
+	now := PreciseTimestampAt(time.Now())
 	// Only the computer that made a review sends it. Clearing synced_at on
 	// another one's review would hold back the comments made on it here.
+	// Peer-owned rows preserve the owner's commit mapping separately in
+	// owner_git_ref and owner_commit_id.
 	result, err := tx.Exec(`
 		UPDATE review_jobs
-		SET git_ref = ?, commit_id = ?, patch_id = ?, updated_at = ?,
-			synced_at = CASE WHEN source_machine_id = (SELECT value FROM sync_state WHERE key = 'machine_id')
-				THEN NULL ELSE synced_at END
+		SET owner_git_ref = CASE
+				WHEN source_machine_id IS NOT NULL AND source_machine_id != (SELECT value FROM sync_state WHERE key = 'machine_id')
+				THEN CASE WHEN owner_git_ref = ? THEN NULL ELSE COALESCE(owner_git_ref, git_ref) END
+				ELSE NULL
+			END,
+			owner_commit_id = CASE
+				WHEN source_machine_id IS NOT NULL AND source_machine_id != (SELECT value FROM sync_state WHERE key = 'machine_id')
+				THEN CASE WHEN owner_git_ref = ? THEN NULL ELSE COALESCE(owner_commit_id, commit_id) END
+				ELSE NULL
+			END,
+			git_ref = ?, commit_id = ?, patch_id = ?,
+			updated_at = CASE
+				WHEN source_machine_id IS NULL OR source_machine_id = (SELECT value FROM sync_state WHERE key = 'machine_id')
+				THEN ? ELSE updated_at
+			END,
+			synced_at = CASE
+				WHEN source_machine_id = (SELECT value FROM sync_state WHERE key = 'machine_id')
+				THEN NULL ELSE synced_at
+			END
 		WHERE git_ref = ? AND repo_id = ? AND (? = 0 OR id = ?)
 		AND id NOT IN (SELECT value FROM json_each(?))
 		AND status != 'running'
 		AND COALESCE(source, '') != ?
 		AND (patch_id IS NULL OR patch_id = '' OR patch_id = ?)
-	`, newSHA, commitID, NullString(patchID), now,
+	`, newSHA, newSHA, newSHA, commitID, NullString(patchID), now,
 		oldSHA, repoID, jobID, jobID, string(except), JobSourceReviewPrompt, patchID)
 	if err != nil {
 		return 0, nil, fmt.Errorf("remap job git_ref: %w", err)

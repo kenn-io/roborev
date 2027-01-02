@@ -93,7 +93,8 @@ without exposing the host, user, password, or database.
 
 ## What Gets Synced
 
-- Completed jobs (done, failed, canceled)
+- Completed jobs (done, failed, canceled), preserving locally rebased commit
+    mappings across same-attempt pulls and syncing backfilled branch names
 - Reviews with closed/open state
 - Responses/notes
 - Review-search vectors, when `[search.embeddings]` is configured. See
