@@ -4424,7 +4424,11 @@ func (s *Server) humaSyncNow(
 				return
 			}
 
-			stats, err := s.syncWorker.SyncNowWithProgress(ctx,
+			runSync := s.syncWorker.SyncNowWithProgress
+			if input.Recover == "1" {
+				runSync = s.syncWorker.RecoverNowWithProgress
+			}
+			stats, err := runSync(ctx,
 				func(p pgsync.SyncProgress) bool {
 					if !writeHumaNDJSON(writer, map[string]any{
 						"type":        "progress",
@@ -4453,7 +4457,11 @@ func (s *Server) humaSyncNow(
 			return
 		}
 
-		stats, err := s.syncWorker.SyncNowWithProgress(ctx, nil)
+		runSync := s.syncWorker.SyncNowWithProgress
+		if input.Recover == "1" {
+			runSync = s.syncWorker.RecoverNowWithProgress
+		}
+		stats, err := runSync(ctx, nil)
 		if err != nil {
 			hctx.SetHeader("Content-Type", "text/plain; charset=utf-8")
 			hctx.SetStatus(http.StatusInternalServerError)

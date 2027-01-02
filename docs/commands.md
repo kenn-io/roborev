@@ -2274,6 +2274,7 @@ See: [MCP Server](/docs/integrations/mcp/)
 ```bash
 roborev sync status              # Show PostgreSQL sync status
 roborev sync now                 # Trigger immediate sync
+roborev sync recover             # Recover local history from PostgreSQL after a backup restore
 
 roborev job stream                   # Stream all events (JSONL)
 roborev job stream --repo .          # Filter to current repo

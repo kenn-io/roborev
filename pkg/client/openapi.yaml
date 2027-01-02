@@ -9474,6 +9474,13 @@ paths:
           schema:
             description: Stream sync progress as NDJSON when set to 1
             type: string
+        - description: Pull all PostgreSQL history (including this machine's own rows) so server records overwrite stale backup rows before pushing remaining local-only changes when set to 1
+          explode: false
+          in: query
+          name: recover
+          schema:
+            description: Pull all PostgreSQL history (including this machine's own rows) so server records overwrite stale backup rows before pushing remaining local-only changes when set to 1
+            type: string
       responses:
         "200":
           description: OK

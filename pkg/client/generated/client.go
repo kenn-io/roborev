@@ -4421,7 +4421,8 @@ func (c *Client) SyncNow(ctx context.Context, options *SyncNowRequestOptions, re
 	var err error
 
 	queryEncoding := map[string]runtime.QueryEncoding{
-		"stream": {Style: "form", Explode: &[]bool{false}[0]},
+		"recover": {Style: "form", Explode: &[]bool{false}[0]},
+		"stream":  {Style: "form", Explode: &[]bool{false}[0]},
 	}
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL:    c.apiClient.GetBaseURL() + "/api/sync/now",

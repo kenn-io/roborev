@@ -902,7 +902,7 @@ var upsertPulledJobSQL = func() string {
 			synced_at = ?
 		WHERE (? OR review_jobs.status NOT IN ('applied', 'rebased')
 			OR ` + storage.SqliteNormalizedTimestampExpr("review_jobs.updated_at") + ` < ` + storage.SqliteNormalizedTimestampExpr("excluded.updated_at") + `)
-		AND NOT (` + strings.Join(unchanged, "\n\t\t\tAND ") + `)`
+		AND ((? AND review_jobs.synced_at IS NULL) OR NOT (` + strings.Join(unchanged, "\n\t\t\tAND ") + `))`
 }()
 
 func (s *pullSession) upsertPulledJob(ctx context.Context, j PulledJob, repoID int64, commitID *int64) (bool, error) {
@@ -924,15 +924,16 @@ func (s *pullSession) upsertPulledJob(ctx context.Context, j PulledJob, repoID i
 		return false, fmt.Errorf("find pulled job attempt: %w", err)
 	}
 	attemptOrder := compareJobAttempts(storage.ParseSQLiteTime(enqueuedAt), sourceMachineID, j.EnqueuedAt, j.SourceMachineID)
-	if err == nil && attemptOrder > 0 {
+	if err == nil && attemptOrder > 0 && !s.recovery {
 		return false, nil
 	}
+	retireAttempt := localID != 0 && (attemptOrder < 0 || (s.recovery && attemptOrder != 0))
 	keepReview := false
-	if localID != 0 && attemptOrder < 0 && (j.Status == "done" || j.Status == "applied" || j.Status == "rebased") {
+	if retireAttempt && (j.Status == "done" || j.Status == "applied" || j.Status == "rebased") {
 		// Upload limits and edits after the final push query can leave pending
 		// work when pulling begins. Only the canonical UUID can distinguish a
 		// historical association repair from a new attempt's different result.
-		if pendingReview && j.CurrentReviewUUID == nil {
+		if !s.recovery && pendingReview && j.CurrentReviewUUID == nil {
 			return false, errReviewAttemptPending
 		}
 		keepReview = localReviewUUID.Valid && j.CurrentReviewUUID != nil && strings.EqualFold(localReviewUUID.String, j.CurrentReviewUUID.String())
@@ -943,7 +944,7 @@ func (s *pullSession) upsertPulledJob(ctx context.Context, j PulledJob, repoID i
 		storage.NullString(dirtyFilesJSON), storage.NullString(j.Error), storage.NullString(j.TokenUsage),
 		storage.NullString(j.WorktreePath), storage.NullString(j.Source), storage.NormalizeMinSeverityForWrite(j.MinSeverity), j.BackupAgent, j.BackupModel,
 		j.PanelRunUUID, storage.NullString(j.PanelRole), storage.NullString(j.PanelName), storage.NullString(j.PanelMemberName), j.PanelMemberIndex, storage.NullString(j.PanelMemberConfigJSON), j.NonVoting, j.RubricSHA256,
-		j.SourceMachineID, j.UpdatedAt.Format(time.RFC3339Nano), now, s.db.Attempts.Active[localID] != nil, now, attemptOrder < 0)
+		j.SourceMachineID, j.UpdatedAt.Format(time.RFC3339Nano), now, s.db.Attempts.Active[localID] != nil, now, s.recovery || attemptOrder < 0, s.recovery)
 	if err != nil {
 		return false, err
 	}
@@ -951,7 +952,7 @@ func (s *pullSession) upsertPulledJob(ctx context.Context, j PulledJob, repoID i
 	if err != nil {
 		return false, fmt.Errorf("read pulled job rows affected: %w", err)
 	}
-	if rows > 0 && localID != 0 && attemptOrder < 0 {
+	if rows > 0 && retireAttempt {
 		// Retire a different attempt, but retain the same canonical review
 		// and its archive during historical association repair.
 		if !keepReview {
@@ -1028,34 +1029,38 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 		return false, fmt.Errorf("find job for review: %w", err)
 	}
 	attemptOrder := compareJobAttempts(storage.ParseSQLiteTime(enqueuedAt), sourceMachineID, r.JobEnqueuedAt, r.JobSourceMachineID)
-	if attemptOrder > 0 {
-		return false, nil
-	}
-	if attemptOrder < 0 {
-		// Another machine can finish a rerun between the job and review pull
-		// phases. Retain the review cursor until the next job pull catches up.
-		return false, fmt.Errorf("review attempt is newer than local job; retry after pulling jobs")
-	}
-	// The executor owns the current result. A peer may edit that same review,
-	// but cannot replace it with a previous attempt or resurrect a review for
-	// an unfinished/failed local attempt after its job has been uploaded.
-	if locallyOwned && !sameReview && (hasReview || status != "done") {
-		return false, nil
-	}
-	if sameReview && pendingReview {
-		// A user can edit after the push phase or while parents are pulling.
-		// Keep that edit queued instead of replacing it with a server snapshot.
-		return false, nil
-	}
-	// SQLite datetime() discards subsecond precision. Compare the stored
-	// timestamp directly so edits uploaded in the same second still arrive.
-	if sameReview && !storage.ParseSQLiteTime(reviewUpdatedAt).Before(r.UpdatedAt) {
-		return false, nil
-	}
-	if hasReview && !sameReview {
-		if storage.ParseSQLiteTime(reviewCreatedAt).After(r.CreatedAt) {
+	if !s.recovery {
+		if attemptOrder > 0 {
 			return false, nil
 		}
+		if attemptOrder < 0 {
+			// Another machine can finish a rerun between the job and review pull
+			// phases. Retain the review cursor until the next job pull catches up.
+			return false, fmt.Errorf("review attempt is newer than local job; retry after pulling jobs")
+		}
+		// The executor owns the current result. A peer may edit that same review,
+		// but cannot replace it with a previous attempt or resurrect a review for
+		// an unfinished/failed local attempt after its job has been uploaded.
+		if locallyOwned && !sameReview && (hasReview || status != "done") {
+			return false, nil
+		}
+		if sameReview && pendingReview {
+			// A user can edit after the push phase or while parents are pulling.
+			// Keep that edit queued instead of replacing it with a server snapshot.
+			return false, nil
+		}
+		// SQLite datetime() discards subsecond precision. Compare the stored
+		// timestamp directly so edits uploaded in the same second still arrive.
+		if sameReview && !storage.ParseSQLiteTime(reviewUpdatedAt).Before(r.UpdatedAt) {
+			return false, nil
+		}
+		if hasReview && !sameReview {
+			if storage.ParseSQLiteTime(reviewCreatedAt).After(r.CreatedAt) {
+				return false, nil
+			}
+		}
+	} else if attemptOrder < 0 {
+		return false, fmt.Errorf("review attempt is newer than local job; retry after pulling jobs")
 	}
 
 	legacyDocument := false
@@ -1108,7 +1113,7 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 		verdictBool = storage.VerdictBoolFromOutput(r.Output)
 	}
 	verdictOnConflict := "COALESCE(excluded.verdict_bool, reviews.verdict_bool)"
-	if legacyDocument {
+	if legacyDocument || s.recovery {
 		verdictOnConflict = "excluded.verdict_bool"
 	}
 	if noVerdict {
@@ -1130,10 +1135,10 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 			updated_by_machine_id = excluded.updated_by_machine_id,
 			updated_at = excluded.updated_at,
 			synced_at = ?
-			WHERE (json_extract(excluded.structured_output, '$.legacy') IS NULL OR reviews.structured_output IS NULL OR json_extract(reviews.structured_output, '$.legacy') IS NOT NULL)
+			WHERE (? OR json_extract(excluded.structured_output, '$.legacy') IS NULL OR reviews.structured_output IS NULL OR json_extract(reviews.structured_output, '$.legacy') IS NOT NULL)
 	`, r.UUID, jobID, r.Agent, r.Output, r.Closed,
 		verdictBool, storage.NullString(string(r.StructuredOutput)), r.ReviewedFileCount, r.ExcludedFileCount,
-		r.UpdatedByMachineID, r.CreatedAt.Format(time.RFC3339), r.UpdatedAt.Format(time.RFC3339Nano), now, now)
+		r.UpdatedByMachineID, r.CreatedAt.Format(time.RFC3339), r.UpdatedAt.Format(time.RFC3339Nano), now, now, s.recovery)
 	if err != nil {
 		return false, err
 	}
@@ -1164,9 +1169,9 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 		if _, err := s.exec(ctx, `
 			INSERT INTO job_content (job_id, prompt)
 			SELECT id, zstd_compress(?) FROM review_jobs
-			WHERE id = ? AND source_machine_id != (SELECT value FROM sync_state WHERE key = ?)
+			WHERE id = ? AND (? OR source_machine_id != (SELECT value FROM sync_state WHERE key = ?))
 			ON CONFLICT(job_id) DO UPDATE SET prompt = excluded.prompt`,
-			r.JobPrompt, jobID, storage.SyncStateMachineID); err != nil {
+			r.JobPrompt, jobID, s.recovery, storage.SyncStateMachineID); err != nil {
 			return false, fmt.Errorf("store pulled review's job prompt: %w", err)
 		}
 	}
@@ -1210,12 +1215,15 @@ func (s *pullSession) upsertPulledResponse(ctx context.Context, r PulledResponse
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
+	onConflict := "ON CONFLICT(uuid) DO NOTHING"
+	if s.recovery {
+		onConflict = "ON CONFLICT(uuid) DO UPDATE SET synced_at = excluded.synced_at WHERE responses.synced_at IS NULL"
+	}
 	result, err := s.exec(ctx, `
 		INSERT INTO responses (
 			uuid, job_id, responder, response, source, source_machine_id, created_at, synced_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(uuid) DO NOTHING
-	`, r.UUID, jobID, r.Responder, r.Response, storage.NormalizeResponseSource(r.Source), r.SourceMachineID, r.CreatedAt.Format(time.RFC3339), now)
+		`+onConflict, r.UUID, jobID, r.Responder, r.Response, storage.NormalizeResponseSource(r.Source), r.SourceMachineID, r.CreatedAt.Format(time.RFC3339), now)
 	if err != nil {
 		return false, err
 	}

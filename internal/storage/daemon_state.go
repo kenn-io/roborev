@@ -21,6 +21,7 @@ import (
 const (
 	queuePausedStateKey      = "queue_paused"
 	shutdownDrainingStateKey = "shutdown_draining"
+	syncRecoveryHoldStateKey = "sync_recovery_hold"
 )
 
 // IsQueuePaused returns whether daemon workers should stop claiming new jobs.
@@ -49,6 +50,18 @@ func (db *DB) SetShutdownDraining(draining bool) error {
 // cleanup deadline.
 func (db *DB) SetShutdownDrainingContext(ctx context.Context, draining bool) error {
 	return db.setDaemonBoolState(ctx, shutdownDrainingStateKey, draining, "shutdown draining")
+}
+
+// IsSyncRecoveryHold returns whether PostgreSQL sync uploads and daemon job
+// claiming are paused until backup recovery finishes pulling from PostgreSQL.
+func (db *DB) IsSyncRecoveryHold() (bool, error) {
+	return db.getDaemonBoolState(syncRecoveryHoldStateKey, "sync recovery hold")
+}
+
+// SetSyncRecoveryHold persists whether PostgreSQL sync uploads and daemon job
+// claiming are held pending backup recovery completion.
+func (db *DB) SetSyncRecoveryHold(ctx context.Context, held bool) error {
+	return db.setDaemonBoolState(ctx, syncRecoveryHoldStateKey, held, "sync recovery hold")
 }
 
 func (db *DB) getDaemonBoolState(key, label string) (bool, error) {

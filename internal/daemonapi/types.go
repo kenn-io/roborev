@@ -890,7 +890,8 @@ type JobLogInput struct {
 
 // SyncNowInput holds query parameters for POST /api/sync/now.
 type SyncNowInput struct {
-	Stream string `query:"stream" doc:"Stream sync progress as NDJSON when set to 1"`
+	Stream  string `query:"stream" doc:"Stream sync progress as NDJSON when set to 1"`
+	Recover string `query:"recover" doc:"Pull all PostgreSQL history (including this machine's own rows) so server records overwrite stale backup rows before pushing remaining local-only changes when set to 1"`
 }
 
 // BackfillTokensRequest is the request body for POST /api/tokens/backfill.

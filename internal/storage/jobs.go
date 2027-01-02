@@ -715,7 +715,7 @@ const claimCandidate = `candidate.status = 'queued'
      AND busy.session_id = candidate.session_id
      AND (candidate.source = ? OR busy.source = ?)
  ))
- AND NOT EXISTS (SELECT 1 FROM daemon_state WHERE key IN (?, ?) AND value IN ('true', '1'))`
+ AND NOT EXISTS (SELECT 1 FROM daemon_state WHERE key IN (?, ?, ?) AND value IN ('true', '1'))`
 
 // foregroundReviewCandidate mirrors ReviewJob.IsReviewJob for legacy rows.
 const foregroundReviewCandidate = `(
@@ -726,7 +726,7 @@ const foregroundReviewCandidate = `(
  )))`
 
 func claimCandidateArgs(now time.Time) []any {
-	return []any{PreciseTimestampAt(now), JobSourceRebuttal, JobSourceRebuttal, queuePausedStateKey, shutdownDrainingStateKey}
+	return []any{PreciseTimestampAt(now), JobSourceRebuttal, JobSourceRebuttal, queuePausedStateKey, shutdownDrainingStateKey, syncRecoveryHoldStateKey}
 }
 
 func foregroundReviewArgs() []any {

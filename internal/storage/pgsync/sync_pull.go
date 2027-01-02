@@ -13,13 +13,14 @@ import (
 // pullSession reuses one connection across pages.
 // All writes in an open transaction, including parent creation, use this conn.
 type pullSession struct {
-	db      *storage.DB
-	conn    *sql.Conn
-	active  bool
-	jobs    bool
-	changed bool
-	cancels []func()
-	notify  func()
+	db       *storage.DB
+	conn     *sql.Conn
+	active   bool
+	jobs     bool
+	changed  bool
+	recovery bool
+	cancels  []func()
+	notify   func()
 }
 
 func newPullSession(ctx context.Context, db *storage.DB) (*pullSession, error) {
@@ -164,15 +165,34 @@ func (s *pullSession) upsertPulledExperimentAssignment(ctx context.Context, assi
 		existingArm != assignment.Arm || existingSubject != assignment.SubjectHash ||
 		existingConfig != assignment.EffectiveConfigHash ||
 		existingConfigJSON != assignment.EffectiveConfigJSON) {
-		return fmt.Errorf("conflicting experiment assignment for %s/%s",
-			assignment.ReviewUnitKind, assignment.ReviewUnitUUID)
+		if !s.recovery {
+			return fmt.Errorf("conflicting experiment assignment for %s/%s",
+				assignment.ReviewUnitKind, assignment.ReviewUnitUUID)
+		}
+		if _, err := s.exec(ctx, `
+			DELETE FROM experiment_assignments
+			WHERE review_unit_kind = ? AND review_unit_uuid = ?`,
+			assignment.ReviewUnitKind, assignment.ReviewUnitUUID); err != nil {
+			return err
+		}
+	}
+	onConflict := "ON CONFLICT(review_unit_kind, review_unit_uuid, experiment_id) DO NOTHING"
+	if s.recovery {
+		onConflict = `ON CONFLICT(review_unit_kind, review_unit_uuid, experiment_id) DO UPDATE SET
+			arm = excluded.arm,
+			subject_hash = excluded.subject_hash,
+			effective_config_hash = excluded.effective_config_hash,
+			effective_config_json = excluded.effective_config_json,
+			assigned_at = excluded.assigned_at,
+			source_machine_id = excluded.source_machine_id,
+			synced_at = excluded.synced_at`
 	}
 	_, err = s.exec(ctx, `
 		INSERT INTO experiment_assignments (
 			review_unit_kind, review_unit_uuid, experiment_id, arm, subject_hash,
 			effective_config_hash, effective_config_json, assigned_at, source_machine_id, synced_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(review_unit_kind, review_unit_uuid, experiment_id) DO NOTHING`,
+		`+onConflict,
 		assignment.ReviewUnitKind, assignment.ReviewUnitUUID, assignment.ExperimentID,
 		assignment.Arm, assignment.SubjectHash, assignment.EffectiveConfigHash,
 		assignment.EffectiveConfigJSON, assignment.AssignedAt.Format(time.RFC3339), assignment.SourceMachineID,
