@@ -2,9 +2,15 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
+	"log"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"go.kenn.io/roborev/internal/config"
@@ -15,8 +21,11 @@ import (
 type CodexSandbox struct {
 	Job      sandbox.Job
 	Upstream string
-	LogDir   string
-	Label    string
+	// LogDir keeps the run's session logs. Empty deletes them with the job.
+	LogDir string
+	// Label gives the run its own folder in LogDir. Without one, its logs are
+	// filed by date, as in Codex's own sessions folder.
+	Label string
 }
 
 // WithSandbox returns a copy configured to run inside the job's nono sandbox.
@@ -92,8 +101,19 @@ func (s *CodexSandbox) prepare(repoPath string) (sandbox.Job, func(), error) {
 		return job, nil, fmt.Errorf("create sandbox Codex home: %w", err)
 	}
 	cleanup := func() { _ = os.RemoveAll(home) }
-	if s.LogDir != "" {
-		logs, err := s.keepSessions(home)
+	if s.LogDir != "" && s.Label == "" {
+		if !filepath.IsAbs(s.LogDir) {
+			cleanup()
+			return job, nil, fmt.Errorf("sandbox log directory must be absolute")
+		}
+		cleanup = func() {
+			if err := fileSessions(filepath.Join(home, "sessions"), s.LogDir); err != nil {
+				log.Printf("codex: keep session log: %v", err)
+			}
+			_ = os.RemoveAll(home)
+		}
+	} else if s.LogDir != "" {
+		logs, err := s.linkLabeledSessions(home)
 		if err != nil {
 			cleanup()
 			return job, nil, err
@@ -122,11 +142,71 @@ wire_api = "responses"
 	return job, cleanup, nil
 }
 
-// keepSessions creates the run's folder under LogDir and links home's sessions
-// into it. Only sessions go there: Codex also fills a home with about 35
-// folders of bundled skills and caches, and a session viewer that watches
-// LogDir would spend a file watch on each of them for every job.
-func (s *CodexSandbox) keepSessions(home string) (string, error) {
+var codexSessionLog = regexp.MustCompile(`^\d{4}/\d{2}/\d{2}/rollout-[0-9A-Za-z_-]+\.jsonl(\.zst)?$`)
+
+// fileSessions copies a finished run's session logs into the same dated
+// folders of logDir. The run never had access to logDir, where it could read or
+// change other sessions, and it controls what is in sessions. So only regular
+// files that are named like a session log are copied, and none is replaced.
+func fileSessions(sessions, logDir string) error {
+	from, err := os.OpenRoot(sessions)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer from.Close()
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
+		return err
+	}
+	to, err := os.OpenRoot(logDir)
+	if err != nil {
+		return err
+	}
+	defer to.Close()
+	var errs []error
+	err = fs.WalkDir(from.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.Type().IsRegular() && codexSessionLog.MatchString(name) {
+			errs = append(errs, fileSession(from, to, name))
+		}
+		return nil
+	})
+	return errors.Join(append(errs, err)...)
+}
+
+func fileSession(from, to *os.Root, name string) (err error) {
+	if err := to.MkdirAll(path.Dir(name), 0o700); err != nil {
+		return err
+	}
+	in, err := from.Open(name)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	// A session viewer must not see half a log. Link, unlike Rename, fails if
+	// the name is taken.
+	partial := path.Join(path.Dir(name), "."+path.Base(name)+".partial")
+	out, err := to.OpenFile(partial, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, to.Remove(partial)) }()
+	_, err = io.Copy(out, in)
+	if err := errors.Join(err, out.Close()); err != nil {
+		return err
+	}
+	return to.Link(partial, name)
+}
+
+// linkLabeledSessions creates the labeled run's folder under LogDir and links
+// home's sessions into it. Only sessions go there: Codex also fills a home with
+// about 35 folders of bundled skills and caches, and a session viewer that
+// watches LogDir would spend a file watch on each of them for every job.
+func (s *CodexSandbox) linkLabeledSessions(home string) (string, error) {
 	label := filepath.Clean(s.Label)
 	if !filepath.IsAbs(s.LogDir) || !filepath.IsLocal(s.Label) || strings.TrimSpace(s.Label) != s.Label || strings.TrimSpace(label) != label {
 		return "", fmt.Errorf("sandbox log directory must be absolute and label must be trimmed and local")

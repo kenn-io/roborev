@@ -167,7 +167,7 @@ echo PROBE-DONE
 		usage := tokens.ParseJSON(job.TokenUsage)
 		require.NotNil(t, usage)
 		assert.EqualValues(t, 22, usage.InputTokens)
-		rollouts, err := filepath.Glob(filepath.Join(cfg.CI.CheckLogDir, fmt.Sprintf("job-%d", id), ".codex-run-v1-*", "sessions", "*", "*", "*", "rollout-*.jsonl"))
+		rollouts, err := filepath.Glob(filepath.Join(cfg.CI.CheckLogDir, "*", "*", "*", "rollout-*"+job.SessionID+".jsonl"))
 		require.NoError(t, err)
 		assert.Len(t, rollouts, 1)
 	}

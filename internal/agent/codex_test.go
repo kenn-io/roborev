@@ -1330,13 +1330,13 @@ func TestCodexSandboxLogDir(t *testing.T) {
 	work, logs := t.TempDir(), t.TempDir()
 	setCodexLogin(t, `{"tokens":{"access_token":"token"}}`)
 	for _, tc := range []struct{ name, dir, label string }{
-		{"empty label", logs, ""},
 		{"leading whitespace label", logs, " job"},
 		{"trailing whitespace label", logs, "job "},
 		{"cleaned whitespace label", logs, "./  /."},
 		{"absolute label", logs, work},
 		{"parent label", logs, "../outside"},
 		{"relative directory", "logs", "job"},
+		{"relative directory without label", "logs", ""},
 		{"reserved label", logs, ".codex-run-v1-abc"},
 		{"reserved nested label", logs, "experiment/.codex-run-v1-abc/case"},
 	} {
@@ -1380,6 +1380,51 @@ func TestCodexSandboxLogDir(t *testing.T) {
 	home := sandboxCodexHome(t, job)
 	assert.NoFileExists(t, filepath.Join(home, "roborev.json"))
 	cleanup()
+}
+
+func TestCodexSandboxFilesSessionsByDate(t *testing.T) {
+	assert := assert.New(t)
+	work, logs, outside := t.TempDir(), filepath.Join(t.TempDir(), "sessions"), t.TempDir()
+	setCodexLogin(t, `{"tokens":{"access_token":"token"}}`)
+	const day = "2027/01/02"
+	taken := filepath.Join(logs, day, "rollout-taken.jsonl")
+	require.NoError(t, os.MkdirAll(filepath.Dir(taken), 0o700))
+	require.NoError(t, os.WriteFile(taken, []byte("another review"), 0o600))
+	secret := filepath.Join(outside, "secret")
+	require.NoError(t, os.WriteFile(secret, []byte("secret"), 0o600))
+
+	job, cleanup, err := (&CodexSandbox{Job: sandbox.Job{WorkDir: work}, LogDir: logs}).prepare(work)
+	require.NoError(t, err)
+	assert.Empty(job.WritePaths, "a review must not reach other reviews' sessions")
+	home := sandboxCodexHome(t, job)
+	sessions := filepath.Join(home, "sessions")
+	require.NoError(t, os.MkdirAll(filepath.Join(sessions, day), 0o700))
+	require.NoError(t, os.MkdirAll(filepath.Join(home, "skills", ".system"), 0o700))
+	for name, content := range map[string]string{
+		day + "/rollout-own.jsonl":   "own review",
+		day + "/rollout-taken.jsonl": "forged",
+		day + "/notes.txt":           "stray",
+		"rollout-misplaced.jsonl":    "stray",
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(sessions, name), []byte(content), 0o600))
+	}
+	require.NoError(t, os.Symlink(secret, filepath.Join(sessions, day, "rollout-link.jsonl")))
+	require.NoError(t, os.Symlink(outside, filepath.Join(sessions, "2026")))
+
+	cleanup()
+
+	assert.NoDirExists(home)
+	kept := map[string]string{}
+	require.NoError(t, filepath.WalkDir(logs, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		kept[filepath.Base(path)] = string(data)
+		return err
+	}))
+	assert.Equal(map[string]string{"rollout-own.jsonl": "own review", "rollout-taken.jsonl": "another review"}, kept)
+	assert.FileExists(filepath.Join(logs, day, "rollout-own.jsonl"))
 }
 
 func TestProbeCodexLogin(t *testing.T) {

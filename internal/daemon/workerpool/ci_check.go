@@ -131,11 +131,7 @@ func (wp *WorkerPool) checkSynthesis(ctx context.Context, job *storage.ReviewJob
 }
 
 func (wp *WorkerPool) ciCheckSandbox(job *storage.ReviewJob, sandboxJob sandbox.Job) *agent.CodexSandbox {
-	label := job.CheckLogLabel
-	if label == "" {
-		label = fmt.Sprintf("job-%d", job.ID)
-	}
-	return &agent.CodexSandbox{Job: sandboxJob, Upstream: wp.ciCheckUpstream, LogDir: wp.CfgGetter.Config().CI.CheckLogDir, Label: label}
+	return &agent.CodexSandbox{Job: sandboxJob, Upstream: wp.ciCheckUpstream, LogDir: wp.CfgGetter.Config().CI.CheckLogDir, Label: job.CheckLogLabel}
 }
 
 // runCICheck owns the disposable checkout and every process used by the checker.
