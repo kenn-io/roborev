@@ -174,7 +174,6 @@ export default function roborevCheckoutContainment(pi) {
 				return { block: true, reason: "Access denied: invalid path." };
 			}
 
-			let canonicalExisting = null;
 			const { ordered: spellings, mandatory } = candidateSpellings(rawPath);
 			for (let i = 0; i < spellings.length; i++) {
 				const abs = resolveSpelling(spellings[i], realCwd);
@@ -199,12 +198,6 @@ export default function roborevCheckoutContainment(pi) {
 						return { block: true, reason: "Access denied: unresolved symlink." };
 					}
 				}
-				if (exists && canonicalExisting === null && (!rawPath.startsWith("@") || i === 0)) {
-					canonicalExisting = real;
-				}
-			}
-			if (canonicalExisting !== null && input && typeof input === "object") {
-				input.path = canonicalExisting;
 			}
 		} catch {
 			return { block: true, reason: "Access denied: could not verify path inside the review checkout." };

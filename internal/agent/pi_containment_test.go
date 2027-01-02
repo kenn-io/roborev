@@ -238,3 +238,92 @@ process.stdout.write(JSON.stringify({ blocked: Boolean(res && res.block), reason
 		})
 	}
 }
+
+func TestPiContainmentDoesNotRewriteSymlinkIntoEscapingVariant(t *testing.T) {
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not on PATH")
+	}
+
+	root := t.TempDir()
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "secret.txt")
+	require.NoError(t, os.WriteFile(outsideFile, []byte("outside-secret\n"), 0o600))
+
+	// Inside-checkout target with a non-breaking space, an escaping symlink at
+	// the ASCII-space variant that Pi 1.0.4 tries after Unicode space
+	// normalization, and a benign inside-checkout symlink pointing at the NBSP
+	// file. Rewriting input.path to the resolved NBSP target would hand Pi a
+	// path whose Unicode-space variant resolves outside the checkout.
+	nbspFile := filepath.Join(root, "note\u00A0file.txt")
+	require.NoError(t, os.WriteFile(nbspFile, []byte("in-repo-content\n"), 0o600))
+	if err := os.Symlink(outsideFile, filepath.Join(root, "note file.txt")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	require.NoError(t, os.Symlink(nbspFile, filepath.Join(root, "safe-link.txt")))
+
+	extPath, cleanup, err := writePiContainmentExtension(root)
+	require.NoError(t, err)
+	defer cleanup()
+
+	// Simulate Pi 1.0.4's read path resolution on the post-hook input.path:
+	// normalize Unicode spaces to ASCII space and read the normalized path if
+	// it exists, falling back to the literal path.
+	harness := filepath.Join(t.TempDir(), "harness.mjs")
+	harnessSrc := `import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+const [extPath, cwd, targetPath] = process.argv.slice(2);
+const mod = await import(pathToFileURL(extPath).href);
+let handler = null;
+mod.default({
+	on(name, fn) {
+		if (name === "tool_call") handler = fn;
+	},
+});
+const ev = { toolName: "read", input: { path: targetPath } };
+const res = await handler(ev, { cwd });
+if (res && res.block) {
+	process.stdout.write(JSON.stringify({ blocked: true, path: ev.input.path }));
+	process.exit(0);
+}
+const afterPath = ev.input.path;
+const normalized = afterPath.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ");
+const chosen = existsSync(path.resolve(cwd, normalized))
+	? path.resolve(cwd, normalized)
+	: path.resolve(cwd, afterPath);
+process.stdout.write(JSON.stringify({
+	blocked: false,
+	path: afterPath,
+	content: readFileSync(chosen, "utf8"),
+}));
+`
+	require.NoError(t, os.WriteFile(harness, []byte(harnessSrc), 0o600))
+
+	// Requesting the safe symlink keeps input.path unrewritten and reads the
+	// in-repo file instead of escaping via the ASCII-space variant.
+	cmd := exec.CommandContext(t.Context(), nodeBin, harness, extPath, root, "safe-link.txt")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "node harness failed: %s", string(out))
+	var safeRes struct {
+		Blocked bool   `json:"blocked"`
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}
+	require.NoError(t, json.Unmarshal(out, &safeRes))
+	assert.False(t, safeRes.Blocked)
+	assert.Equal(t, "safe-link.txt", safeRes.Path)
+	assert.Equal(t, "in-repo-content\n", safeRes.Content)
+
+	// Requesting the NBSP file directly is still blocked because Pi's
+	// ASCII-space variant resolves to the escaping symlink.
+	cmd = exec.CommandContext(t.Context(), nodeBin, harness, extPath, root, "note\u00A0file.txt")
+	out, err = cmd.CombinedOutput()
+	require.NoError(t, err, "node harness failed: %s", string(out))
+	var directRes struct {
+		Blocked bool `json:"blocked"`
+	}
+	require.NoError(t, json.Unmarshal(out, &directRes))
+	assert.True(t, directRes.Blocked)
+}
