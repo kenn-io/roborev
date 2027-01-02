@@ -387,7 +387,7 @@ both modes:
 | Gemini (legacy) | `--approval-mode plan` | `--approval-mode yolo` |
 | Copilot | `--allow-all-tools`, with `--deny-tool` for file writes, `rm`, and `git push`, `commit`, `checkout`, `reset`, `rebase`, `merge`, `stash`, and `clean` | `--allow-all-tools` |
 | Cursor | `--mode plan` | `--force` |
-| OpenCode | No permission flags | No permission flags |
+| OpenCode | `--agent plan` | No permission flags |
 | Droid | `--auto low`, which permits file edits | `--auto medium` |
 | Kilo | No permission flags | `--auto` |
 | Kiro | No permission flags | `--trust-all-tools` |

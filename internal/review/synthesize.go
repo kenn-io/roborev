@@ -24,11 +24,12 @@ var ErrAllFailed = errors.New(
 // getAvailableWithConfig is a variable for dependency injection in tests.
 // It preserves SynthesizeOpts.Agent's empty-means-auto-select contract while
 // keeping explicit synthesis agents on strict preferred-or-backup resolution.
-var getAvailableWithConfig = func(repoPath string, preferred string, cfg *config.Config, backups ...string) (agent.Agent, error) {
+// Resolution uses only the trusted RepoConfig passed in, never the working tree.
+var getAvailableWithConfig = func(repoCfg *config.RepoConfig, preferred string, cfg *config.Config, backups ...string) (agent.Agent, error) {
 	if preferred == "" {
-		return agent.GetAvailableWithConfig(repoPath, preferred, cfg, backups...)
+		return agent.GetAvailableWithConfigFromConfig(repoCfg, preferred, cfg, backups...)
 	}
-	return agent.GetPreferredOrBackupWithConfig(repoPath, preferred, cfg, backups...)
+	return agent.GetPreferredOrBackupWithConfigFromConfig(repoCfg, preferred, cfg, backups...)
 }
 
 // SynthesizeOpts controls synthesis behavior.
@@ -52,6 +53,11 @@ type SynthesizeOpts struct {
 	HeadSHA string
 	// GlobalConfig allows runtime agent resolution to honor ACP naming/command overrides.
 	GlobalConfig *config.Config
+	// RepoConfig is the trusted repository configuration (loaded from the
+	// trusted base ref in CI). Synthesis never reads .roborev.toml from RepoPath.
+	RepoConfig *config.RepoConfig
+	// RepoConfigRef is the trusted git ref that RepoConfig came from.
+	RepoConfigRef string
 }
 
 // SynthesisResult separates complete review output from GitHub presentation.
@@ -158,7 +164,7 @@ func runSynthesis(
 	opts SynthesizeOpts,
 	commentConfig CommentConfig,
 ) (SynthesisResult, error) {
-	synthAgent, err := getAvailableWithConfig(opts.RepoPath, opts.Agent, opts.GlobalConfig)
+	synthAgent, err := getAvailableWithConfig(opts.RepoConfig, opts.Agent, opts.GlobalConfig)
 	if err != nil {
 		return SynthesisResult{}, fmt.Errorf("get synthesis agent: %w", err)
 	}
@@ -186,8 +192,12 @@ func runSynthesis(
 	defer cancel()
 
 	doc, _, err := RunSynthesisAgent(synthCtx, synthAgent, results, synthPrompt, opts.MinSeverity, nil, SynthesisHooks{
-		ConfigRepoPath: opts.RepoPath,
-		GlobalConfig:   opts.GlobalConfig,
+		ConfigRepoPath:   opts.RepoPath,
+		GlobalConfig:     opts.GlobalConfig,
+		RepoConfig:       opts.RepoConfig,
+		RepoConfigRef:    opts.RepoConfigRef,
+		RepoConfigSet:    true,
+		IgnoreRepoConfig: opts.RepoConfig == nil,
 		Checkout: func() (SynthesisCheckout, error) {
 			return SynthesisCheckout{RepoPath: opts.RepoPath, GitRef: opts.GitRef}, nil
 		},

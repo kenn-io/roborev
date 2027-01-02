@@ -88,6 +88,7 @@ type Builder struct {
 	globalCfg      *config.Config // optional global config for exclude patterns
 	repoCfg        *config.RepoConfig
 	repoCfgSet     bool
+	repoCfgInvalid bool
 	repoCfgRef     string
 	ctx            context.Context //nolint:containedctx // WithContext scopes one build, as http.Request.WithContext does
 	repoPath       string
@@ -102,6 +103,13 @@ type Builder struct {
 	pullRequest      PullRequest
 	// binaryEvidence hands reviewers committed copies of changed binary files.
 	binaryEvidence bool
+	suppliedPolicy *SuppliedPolicy
+}
+
+// SuppliedPolicy is review policy chosen by the caller of the review.
+type SuppliedPolicy struct {
+	Guidelines      string
+	ExcludePatterns []string
 }
 
 // PullRequest is the title and description of the pull request whose
@@ -189,6 +197,14 @@ func (b *Builder) WithPullRequest(pr PullRequest) *Builder {
 	return &next
 }
 
+// WithSuppliedPolicy returns a builder that uses policy instead of the
+// guidelines and exclude patterns in global and repository config.
+func (b *Builder) WithSuppliedPolicy(policy SuppliedPolicy) *Builder {
+	next := *b
+	next.suppliedPolicy = &policy
+	return &next
+}
+
 // WithKataClient returns a builder that resolves kata task context via client.
 // A nil client disables kata context.
 func (b *Builder) WithKataClient(client kata.Client) *Builder {
@@ -209,6 +225,19 @@ func (b *Builder) WithRepoConfig(
 	next := *b
 	next.repoCfg = repoCfg
 	next.repoCfgSet = true
+	next.repoCfgInvalid = false
+	next.repoCfgRef = strings.TrimSpace(ref)
+	return &next
+}
+
+// WithInvalidRepoConfig marks the trusted ref's .roborev.toml as unparseable,
+// which suppresses REVIEW.md fallback while keeping global guidelines and
+// trusted-ref isolation intact.
+func (b *Builder) WithInvalidRepoConfig(ref string) *Builder {
+	next := *b
+	next.repoCfg = nil
+	next.repoCfgSet = true
+	next.repoCfgInvalid = true
 	next.repoCfgRef = strings.TrimSpace(ref)
 	return &next
 }
@@ -219,6 +248,12 @@ func (b *Builder) WithRepoConfig(
 func (b *Builder) resolveExcludes(
 	reviewType string,
 ) []string {
+	if b.suppliedPolicy != nil {
+		return b.suppliedPolicy.ExcludePatterns
+	}
+	if b.repoCfgSet && b.repoCfgRef != "" {
+		return config.ResolveExcludePatternsFromConfig(b.repoCfg, b.globalCfg, reviewType)
+	}
 	return config.ResolveExcludePatterns(
 		b.context(), b.resolvedConfigRepoPath(), b.globalCfg, reviewType,
 	)
@@ -401,6 +436,13 @@ func (b *Builder) resolveSnapshotTarget(target SnapshotTarget) (string, string, 
 	}
 	if target.IgnoreRepoConfig {
 		return repoPath, filepath.Join(repoPath, config.DefaultSnapshotDir), nil
+	}
+	if b.repoCfgSet && b.repoCfgRef != "" {
+		configuredRoot, err := b.repoCfg.ResolveSnapshotDir(repoPath)
+		if err != nil {
+			return "", "", fmt.Errorf("resolve snapshot dir: %w", err)
+		}
+		return repoPath, configuredRoot, nil
 	}
 	configuredRoot, err := config.ResolveSnapshotDir(configRepoPath)
 	if err != nil {
@@ -768,16 +810,43 @@ func (b *Builder) newPromptBuildContext(agentName, reviewType, minSeverity, defa
 	}, nil
 }
 
-func defaultOptionalSections(ctx context.Context, repoPath string, globalCfg *config.Config, additionalContext string) ReviewOptionalContext {
+func (b *Builder) defaultOptionalSections(additionalContext string) ReviewOptionalContext {
+	var guidelines string
+	if b.suppliedPolicy != nil {
+		guidelines = b.suppliedPolicy.Guidelines
+	} else {
+		guidelines = b.loadGuidelines()
+	}
 	return ReviewOptionalContext{
-		ProjectGuidelines: buildProjectGuidelinesSectionView(LoadGuidelinesWithConfig(ctx, repoPath, globalCfg)),
+		ProjectGuidelines: buildProjectGuidelinesSectionView(guidelines),
 		AdditionalContext: buildAdditionalContextSection(additionalContext),
 	}
 }
 
+func (b *Builder) loadGuidelines() string {
+	if b.repoCfgSet && b.repoCfgRef != "" {
+		if b.repoCfgInvalid {
+			return globalGuidelines(b.globalCfg)
+		}
+		var repo loadedGuidelines
+		if b.repoCfg != nil {
+			repo = loadedGuidelines{
+				text:            b.repoCfg.ReviewGuidelines,
+				configured:      strings.TrimSpace(b.repoCfg.ReviewGuidelines) != "" || !b.repoCfg.UsesReviewMDFallback(),
+				supersedeGlobal: b.repoCfg.ReviewGuidelinesSupersedeGlobal,
+			}
+		}
+		repo = withReviewMD(repo, func() string {
+			return reviewMDFromRef(b.context(), b.resolvedConfigRepoPath(), b.repoCfgRef)
+		})
+		return mergeGuidelines(globalGuidelines(b.globalCfg), repo.text, repo.supersedeGlobal)
+	}
+	return LoadGuidelinesWithConfig(b.context(), b.resolvedConfigRepoPath(), b.globalCfg)
+}
+
 // buildSinglePrompt constructs a prompt for a single commit
 func (b *Builder) buildSinglePrompt(sha string, contextCount int, agentName, reviewType string, opts buildOpts) (string, error) {
-	ctx, err := b.newPromptBuildContext(agentName, reviewType, opts.minSeverity, "review", defaultOptionalSections(b.context(), b.resolvedConfigRepoPath(), b.globalCfg, opts.additionalContext), opts.result)
+	ctx, err := b.newPromptBuildContext(agentName, reviewType, opts.minSeverity, "review", b.defaultOptionalSections(opts.additionalContext), opts.result)
 	if err != nil {
 		return "", err
 	}
@@ -840,7 +909,7 @@ func (b *Builder) buildSinglePrompt(sha string, contextCount int, agentName, rev
 
 // buildRangePrompt constructs a prompt for a commit range
 func (b *Builder) buildRangePrompt(rangeRef string, contextCount int, agentName, reviewType string, opts buildOpts) (string, error) {
-	ctx, err := b.newPromptBuildContext(agentName, reviewType, opts.minSeverity, "range", defaultOptionalSections(b.context(), b.resolvedConfigRepoPath(), b.globalCfg, opts.additionalContext), opts.result)
+	ctx, err := b.newPromptBuildContext(agentName, reviewType, opts.minSeverity, "range", b.defaultOptionalSections(opts.additionalContext), opts.result)
 	if err != nil {
 		return "", err
 	}
@@ -1178,11 +1247,14 @@ func loadRepoGuidelines(ctx context.Context, repoPath string) loadedGuidelines {
 	// Load review guidelines from the default branch (origin/main,
 	// origin/master, etc.). Branch-specific guidelines are intentionally
 	// ignored to prevent prompt injection from untrusted PR authors.
+	hasDefaultBranch := false
+	defaultReadFailed := false
 	if onDefault := config.LoadDefaultBranchConfig(ctx, repoPath); onDefault.Ref != "" {
+		hasDefaultBranch = true
 		defaultBranch, cfg, err := onDefault.Ref, onDefault.Config, onDefault.Err
 		readReviewMD = func() string { return reviewMDFromRef(ctx, repoPath, onDefault.FilesRef()) }
 		if err != nil {
-			if config.IsConfigParseError(err) {
+			if config.IsConfigParseError(err) || config.IsExperimentConfigError(err) {
 				// A broken config suppresses every fallback, REVIEW.md
 				// included: the operator's intent is unreadable, so guessing
 				// at guidelines is worse than reviewing without them.
@@ -1190,6 +1262,7 @@ func loadRepoGuidelines(ctx context.Context, repoPath string) loadedGuidelines {
 					defaultBranch, err)
 				return loadedGuidelines{}
 			}
+			defaultReadFailed = true
 			log.Printf("prompt: failed to read .roborev.toml from %s: %v"+
 				" (will try filesystem)", defaultBranch, err)
 		} else if cfg != nil {
@@ -1201,12 +1274,20 @@ func loadRepoGuidelines(ctx context.Context, repoPath string) loadedGuidelines {
 		}
 	}
 
-	// Fall back to filesystem config when default branch has no config
-	// (e.g., no remote, or .roborev.toml not yet committed). Configured
-	// review_guidelines still win over REVIEW.md here, including the
-	// supersede flag that comes with them.
+	// Fall back to filesystem config when the default branch has no config.
+	// When a default branch exists and was read cleanly without .roborev.toml,
+	// only an untracked local .roborev.toml may supply guidelines; a tracked
+	// .roborev.toml belongs to the checked-out branch and must not replace
+	// the default branch's REVIEW.md or global guidelines.
 	var fs loadedGuidelines
-	if fsCfg, err := config.LoadRepoConfig(repoPath); err == nil && fsCfg != nil {
+	var fsCfg *config.RepoConfig
+	var err error
+	if hasDefaultBranch && !defaultReadFailed {
+		fsCfg, err = config.LoadUntrackedRepoConfig(ctx, repoPath)
+	} else {
+		fsCfg, err = config.LoadRepoConfig(repoPath)
+	}
+	if err == nil && fsCfg != nil {
 		fs = loadedGuidelines{
 			text:            fsCfg.ReviewGuidelines,
 			configured:      strings.TrimSpace(fsCfg.ReviewGuidelines) != "" || !fsCfg.UsesReviewMDFallback(),

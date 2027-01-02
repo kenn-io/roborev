@@ -250,6 +250,10 @@ type BackfillVerdictsResponse = BackfillVerdictsOutputBody
 
 type BackfillVerdictsErrorResponse = ErrorModel
 
+type GetPanelCommentResponse = PanelCommentOutputBody
+
+type GetPanelCommentErrorResponse = ErrorModel
+
 type EnqueueSuppliedPanelResponse = PanelEnqueueResponse
 
 type EnqueueSuppliedPanelErrorResponse = ErrorResponse
@@ -795,6 +799,14 @@ type BackfillVerdictsResp struct {
 	StatusCode                        int
 	JSON200                           *BackfillVerdictsResponse
 	ApplicationProblemPlusJSONDefault *BackfillVerdictsErrorResponse
+}
+
+type GetPanelCommentResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *GetPanelCommentResponse
+	ApplicationProblemPlusJSONDefault *GetPanelCommentErrorResponse
 }
 
 type EnqueueSuppliedPanelResp struct {
@@ -1738,6 +1750,21 @@ func (c *RawClient) BackfillVerdictsRaw(ctx context.Context, reqEditors ...runti
 	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
 		RequestURL: c.apiClient.GetBaseURL() + "/api/maintenance/verdicts/backfill",
 		Method:     "POST",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) GetPanelCommentRaw(ctx context.Context, options *GetPanelCommentRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &GetPanelCommentRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/panel/comment",
+		Method:     "GET",
+		Options:    options,
 	}, reqEditors...)
 	if err != nil {
 		return nil, fmt.Errorf("error creating request: %w", err)

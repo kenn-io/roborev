@@ -38,6 +38,9 @@ type SynthesisHooks struct {
 	// own configuration path.
 	ConfigRepoPath   string
 	GlobalConfig     *config.Config
+	RepoConfig       *config.RepoConfig
+	RepoConfigRef    string
+	RepoConfigSet    bool
 	IgnoreRepoConfig bool
 	Tools            *config.ReviewToolPolicy
 	// BeforeInvoke runs once, immediately before the agent is called. The
@@ -90,6 +93,9 @@ func RunSynthesisAgent(
 		configRepoPath = hooks.ConfigRepoPath
 	}
 	builder := promptpkg.NewBuilderWithConfig(nil, hooks.GlobalConfig).ForRepo(configRepoPath, 0)
+	if hooks.RepoConfigSet {
+		builder = builder.WithRepoConfig(hooks.RepoConfig, hooks.RepoConfigRef)
+	}
 	prepared, err := builder.Prepare(prompt, promptpkg.SnapshotTarget{
 		RepoPath: checkout.RepoPath, ConfigRepoPath: configRepoPath,
 		IgnoreRepoConfig: hooks.IgnoreRepoConfig,

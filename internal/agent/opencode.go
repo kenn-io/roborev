@@ -15,8 +15,12 @@ import (
 var openCodeDriver = &cliDriver{
 	name:           "opencode",
 	defaultCommand: "opencode",
-	commandLine: func(a *cliAgent, _ bool) string {
-		return a.Command + " " + strings.Join(openCodeBuildArgs(a), " ")
+	commandLine: func(a *cliAgent, agentic bool) string {
+		args := openCodeBuildArgs(a)
+		if !agentic {
+			args = append(args, "--agent", "plan")
+		}
+		return a.Command + " " + strings.Join(args, " ")
 	},
 	review: openCodeReview,
 }
@@ -44,7 +48,7 @@ func openCodeReview(
 	output io.Writer,
 ) (string, error) {
 	args := openCodeBuildArgs(a)
-	if planningReadOnly(ctx) {
+	if !effectiveAgentic(ctx, a.Agentic) {
 		args = append(args, "--agent", "plan")
 	}
 

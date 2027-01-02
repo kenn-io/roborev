@@ -54,6 +54,12 @@ func (wp *WorkerPool) sandboxCIReviewAgent(ctx context.Context, job *storage.Rev
 	if !ok {
 		return nil, fmt.Errorf("%w, not %s", errCIReviewSandboxAgent, a.Name())
 	}
+	return confineCIReviewCodex(ctx, codex, wp.ciCheckSandbox(job, sandbox.Job{}), s)
+}
+
+// confineCIReviewCodex fills in the job of confined, which names the model
+// upstream and where session logs go.
+func confineCIReviewCodex(ctx context.Context, codex *agent.CodexAgent, confined *agent.CodexSandbox, s *ciReviewSandbox) (*agent.CodexAgent, error) {
 	command, codexPath, err := cicheck.ResolveCICheckCodex(ctx, "/", codex.Command)
 	if err != nil {
 		return nil, err
@@ -68,9 +74,10 @@ func (wp *WorkerPool) sandboxCIReviewAgent(ctx context.Context, job *storage.Rev
 	if err != nil {
 		return nil, err
 	}
-	sandboxed := codex.WithSandbox(wp.ciCheckSandbox(job, sandbox.Job{
+	confined.Job = sandbox.Job{
 		WorkDir: workDir, ReadPaths: readPaths, Env: env, MemoryMax: ciSandboxMemoryMax,
-	}))
+	}
+	sandboxed := codex.WithSandbox(confined)
 	sandboxed.Command = command
 	return sandboxed, nil
 }

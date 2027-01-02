@@ -62,8 +62,8 @@ func LoadDefaultBranchConfig(ctx context.Context, repoPath string) DefaultBranch
 	}
 	loaded := readDefaultBranchConfig(ctx, repoPath, true)
 	// A failure may be temporary, and a canceled lookup says nothing about the
-	// repository. Only a parse error stays true for the same commit.
-	if loaded.Ref != "" && (loaded.Err == nil || IsConfigParseError(loaded.Err)) {
+	// repository. Only parse and experiment config errors stay true for the same commit.
+	if loaded.Ref != "" && (loaded.Err == nil || IsConfigParseError(loaded.Err) || IsExperimentConfigError(loaded.Err)) {
 		remembered.byRepo[repoPath] = loaded
 	}
 	return loaded

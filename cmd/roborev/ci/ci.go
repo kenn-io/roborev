@@ -284,14 +284,15 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 		}
 		return fmt.Errorf("resolve trusted CI config ref: %w", refErr)
 	}
-	repoConfig, err := config.LoadRepoConfigWithFallback(root, repoCfgRef)
+	repoCfg, repoRaw, err := config.LoadRepoConfigFromRefWithRaw(ctx, root, repoCfgRef)
+	repoCfgInvalid := false
 	if err != nil {
 		log.Printf(
 			"ci review: load repo config from %s: %v "+
 				"(using defaults)", repoCfgRef, err)
+		repoCfgInvalid = config.IsConfigParseError(err) || config.IsExperimentConfigError(err)
+		repoCfg, repoRaw = nil, nil
 	}
-	repoCfg := repoConfig.Config
-	repoCfgRef = repoConfig.Ref
 
 	// The Claude adapter strips ANTHROPIC_API_KEY from the inherited
 	// environment and re-injects only the key roborev was given, so hand
@@ -303,7 +304,7 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 	agent.SetAnthropicAPIKey(
 		resolveCIAnthropicAPIKey(ctx, cfgAnthropicKey))
 
-	matrix, err := ciReviewMatrix(opts, repoCfg, repoConfig.Raw, globalCfg)
+	matrix, err := ciReviewMatrix(opts, repoCfg, repoRaw, globalCfg)
 	if err != nil {
 		return err
 	}
@@ -326,8 +327,9 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 		return err
 	}
 
-	// Resolve review-level min severity for prompt injection
-	reviewMinSev, err := resolveCIReviewMinSeverity(opts, root, globalCfg)
+	// Resolve review-level min severity for prompt injection from the
+	// trusted base-ref repo config, never from the checked-out working tree.
+	reviewMinSev, err := resolveCIReviewMinSeverity(opts, repoCfg, globalCfg)
 	if err != nil {
 		return err
 	}
@@ -364,15 +366,16 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 	// they are not, so file context comes from the protected branch. See
 	// docs/integrations/gitlab.md for the operator-side workaround.
 	batchCfg := review.BatchConfig{
-		RepoPath:      root,
-		GitRef:        gitRef,
-		Matrix:        matrix,
-		Reasoning:     opts.reasoning,
-		GlobalConfig:  globalCfg,
-		RepoConfig:    repoCfg,
-		RepoConfigRef: repoCfgRef,
-		MinSeverity:   reviewMinSev,
-		PullRequest:   detectCIPullRequest(forge, opts),
+		RepoPath:          root,
+		GitRef:            gitRef,
+		Matrix:            matrix,
+		Reasoning:         opts.reasoning,
+		GlobalConfig:      globalCfg,
+		RepoConfig:        repoCfg,
+		RepoConfigRef:     repoCfgRef,
+		RepoConfigInvalid: repoCfgInvalid,
+		MinSeverity:       reviewMinSev,
+		PullRequest:       detectCIPullRequest(forge, opts),
 	}
 
 	results := review.RunBatch(ctx, batchCfg)
@@ -389,16 +392,18 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 	// Synthesize
 	synthesis, synthErr := review.Synthesize(
 		ctx, results, review.SynthesizeOpts{
-			Agent:        synthAgent,
-			BackupAgent:  backupAgent,
-			Model:        config.ResolveCISynthesisModel(opts.synthesisModel, globalCfg),
-			Reasoning:    globalCfg.ProjectSynthesisReasoning(),
-			MinSeverity:  ciMinSev,
-			ShowAll:      config.ResolveCICommentShowAll(repoCfg, globalCfg),
-			RepoPath:     root,
-			GitRef:       gitRef,
-			HeadSHA:      headSHA,
-			GlobalConfig: globalCfg,
+			Agent:         synthAgent,
+			BackupAgent:   backupAgent,
+			Model:         config.ResolveCISynthesisModel(opts.synthesisModel, globalCfg),
+			Reasoning:     globalCfg.ProjectSynthesisReasoning(),
+			MinSeverity:   ciMinSev,
+			ShowAll:       config.ResolveCICommentShowAll(repoCfg, globalCfg),
+			RepoPath:      root,
+			GitRef:        gitRef,
+			HeadSHA:       headSHA,
+			GlobalConfig:  globalCfg,
+			RepoConfig:    repoCfg,
+			RepoConfigRef: repoCfgRef,
 		})
 	if synthErr != nil &&
 		!errors.Is(synthErr, review.ErrAllFailed) {
@@ -476,18 +481,14 @@ func postCIReviewComment(
 // environment variable is used, which is how CI systems hand the credential
 // to the job.
 // resolveCIReviewMinSeverity picks the threshold the member reviews are
-// prompted with. --min-severity is passed through as the explicit value so the
-// flag pins both halves of the run: without it, only synthesis honored the
-// flag while the review prompts took `review_min_severity` from the checkout's
-// .roborev.toml. In the protected MR-head worktree flow that file belongs to
-// the author under review, who could raise it to "critical" and keep medium
-// and high findings from ever being reported — leaving synthesis nothing to
-// filter and the job looking clean.
+// prompted with from the trusted repo config (loaded from the base ref),
+// global config, and explicit --min-severity override. It never reads
+// .roborev.toml from the working tree under review.
 func resolveCIReviewMinSeverity(
-	opts ciReviewOpts, repoPath string, globalCfg *config.Config,
+	opts ciReviewOpts, repoCfg *config.RepoConfig, globalCfg *config.Config,
 ) (string, error) {
-	return config.ResolveReviewMinSeverity(
-		opts.minSeverity, repoPath, globalCfg)
+	return config.ResolveReviewMinSeverityFromConfig(
+		opts.minSeverity, repoCfg, globalCfg)
 }
 
 // loadCIGlobalConfig loads the operator's global configuration, unless it
