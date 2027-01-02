@@ -129,6 +129,7 @@ func (a *PiAgent) structuredReviewArgs(
 	agenticMode bool,
 	sessionPath string,
 	schemaInstalled bool,
+	containmentExt string,
 ) []string {
 	args := slices.Clone(a.LaunchArgs)
 	args = append(args, "--mode", "json")
@@ -137,6 +138,9 @@ func (a *PiAgent) structuredReviewArgs(
 	}
 	if !schemaInstalled {
 		args = append(args, "--extension", a.jsonSchemaExtension())
+	}
+	if containmentExt != "" {
+		args = append(args, "--extension", containmentExt)
 	}
 	args = append(args,
 		"--json-schema", string(schema),
@@ -339,9 +343,19 @@ func (a *PiAgent) runSchema(
 		}
 		schemaInstalled := !readOnly && !piDisablesExtensions(a.LaunchArgs) &&
 			piSettingsInstallPackage(settingsRepo, a.jsonSchemaExtension())
-		args = a.structuredReviewArgs(promptPath, outputPath, schema, agenticMode, sessionPath, schemaInstalled)
+		var containExt string
+		if !agenticMode {
+			var containCleanup func()
+			var containErr error
+			containExt, containCleanup, containErr = writePiContainmentExtension(repoPath)
+			if containErr != nil {
+				return nil, containErr
+			}
+			defer containCleanup()
+		}
+		args = a.structuredReviewArgs(promptPath, outputPath, schema, agenticMode, sessionPath, schemaInstalled, containExt)
 		if readOnly {
-			// Disable discovered extensions; the explicit schema extension remains enabled.
+			// Disable discovered extensions; explicit extensions (schema and containment) remain enabled.
 			args = append(args, "--no-extensions")
 		}
 		args = append(args, untrustedArgs...)
@@ -415,6 +429,14 @@ func (a *PiAgent) Review(
 	}
 	agenticMode := effectiveAgentic(ctx, a.Agentic)
 	args := a.buildArgs(sessionPath, agenticMode)
+	if !agenticMode {
+		containExt, containCleanup, containErr := writePiContainmentExtension(repoPath)
+		if containErr != nil {
+			return "", containErr
+		}
+		defer containCleanup()
+		args = append(args, "--extension", containExt)
+	}
 	if planningReadOnly(ctx) {
 		args = append(args, "--no-extensions")
 	}

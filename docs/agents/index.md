@@ -477,7 +477,9 @@ use Pi's default tools, including `bash`, `edit`, and `write`.
 
 Roborev appends the managed allowlist after `[agent.pi].launch_args`, so a
 duplicate `--tools` option in global configuration does not replace the review
-restriction.
+restriction. Non-agentic Pi reviews also load a temporary containment extension
+(`--extension`) that rejects `read`, `grep`, `find`, and `ls` calls whose paths
+or symlinks resolve outside the review checkout.
 
 ## Muse Code
 
