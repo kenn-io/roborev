@@ -3,6 +3,7 @@
 package config
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"regexp"
@@ -411,6 +412,87 @@ func ResolveReviewMinSeverity(explicit string, repoPath string, globalCfg *Confi
 		return "", err
 	}
 	return ResolveReviewMinSeverityFromConfig(explicit, repoCfg, globalCfg)
+}
+
+// ResolveTrustedReviewMinSeverity determines minimum severity for committed
+// reviews from the trusted default branch's .roborev.toml, matching how review
+// guidelines and exclude_patterns ignore tracked branch overrides. When the
+// default branch has no .roborev.toml, only an untracked local .roborev.toml
+// may supply the setting; full filesystem fallback runs only when no default
+// branch exists.
+// Priority: explicit > trusted per-repo config > global config > "" (no filter)
+func ResolveTrustedReviewMinSeverity(
+	ctx context.Context, explicit string, repoPath string, globalCfg *Config,
+) (string, error) {
+	if strings.TrimSpace(explicit) != "" {
+		return NormalizeMinSeverity(explicit)
+	}
+	repoCfg, err := LoadTrustedRepoConfig(ctx, repoPath)
+	if err != nil {
+		return "", err
+	}
+	return ResolveReviewMinSeverityFromConfig(explicit, repoCfg, globalCfg)
+}
+
+// ResolveTrustedReviewMinSeverityFromConfig resolves review severity for
+// committed changes when an experiment overlay may be present on repoCfg.
+// Priority: explicit > experiment overlay > trusted default branch > global > "".
+func ResolveTrustedReviewMinSeverityFromConfig(
+	ctx context.Context, explicit string, repoCfg *RepoConfig, repoPath string, globalCfg *Config,
+) (string, error) {
+	if strings.TrimSpace(explicit) != "" {
+		return NormalizeMinSeverity(explicit)
+	}
+	if value, ok := experimentOverlayString(repoCfg, "review_min_severity"); ok {
+		if value == "" {
+			return "", nil
+		}
+		return NormalizeMinSeverity(value)
+	}
+	return ResolveTrustedReviewMinSeverity(ctx, "", repoPath, globalCfg)
+}
+
+// LoadTrustedRepoConfig loads per-repo configuration from the trusted default
+// branch. When the default branch has no .roborev.toml, only an untracked
+// local .roborev.toml is used; full filesystem fallback runs only when no
+// default branch exists. A broken default-branch config suppresses repo config
+// (nil, nil) to match guidelines and exclude_patterns rather than reading the
+// checkout or failing reviews.
+func LoadTrustedRepoConfig(ctx context.Context, repoPath string) (*RepoConfig, error) {
+	return LoadTrustedRepoConfigWithMinSeverity(ctx, repoPath, "")
+}
+
+// LoadTrustedRepoConfigWithMinSeverity loads per-repo configuration from the
+// trusted default branch, substituting explicitMinSeverity for the file's
+// review_min_severity before validation when non-empty. That allows an
+// explicit --min-severity override to keep trusted experiments intact when
+// only review_min_severity is invalid, while still rejecting every other
+// validation error.
+func LoadTrustedRepoConfigWithMinSeverity(
+	ctx context.Context, repoPath, explicitMinSeverity string,
+) (*RepoConfig, error) {
+	onDefault := LoadDefaultBranchConfig(ctx, repoPath)
+	if err := ctx.Err(); err != nil && onDefault.Ref == "" {
+		return nil, err
+	}
+	if onDefault.Ref != "" {
+		if onDefault.Err != nil {
+			if explicitMinSeverity != "" && IsConfigValidationError(onDefault.Err) {
+				cfg, _, err := loadRepoConfigFromRefWithRaw(ctx, repoPath, onDefault.FilesRef(), explicitMinSeverity)
+				return cfg, err
+			}
+			if (IsConfigParseError(onDefault.Err) && !IsConfigValidationError(onDefault.Err)) || IsExperimentConfigError(onDefault.Err) {
+				return nil, nil
+			}
+			return nil, onDefault.Err
+		}
+		if onDefault.Config != nil {
+			return onDefault.Config, nil
+		}
+		return loadUntrackedRepoConfigWithMinSeverity(ctx, repoPath, explicitMinSeverity)
+	}
+	cfg, _, err := loadRepoConfigWithRawMinSeverity(ctx, repoPath, explicitMinSeverity)
+	return cfg, err
 }
 
 // ResolveReviewMinSeverityFromConfig resolves review severity from an

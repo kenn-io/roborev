@@ -1767,6 +1767,10 @@ func LoadRepoConfigWithRaw(repoPath string) (*RepoConfig, map[string]any, error)
 
 // LoadRepoConfigWithRawCtx loads repository configuration using ctx for git lookups.
 func LoadRepoConfigWithRawCtx(ctx context.Context, repoPath string) (*RepoConfig, map[string]any, error) {
+	return loadRepoConfigWithRawMinSeverity(ctx, repoPath, "")
+}
+
+func loadRepoConfigWithRawMinSeverity(ctx context.Context, repoPath, explicitMinSeverity string) (*RepoConfig, map[string]any, error) {
 	path := RepoConfigPathCtx(ctx, repoPath)
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
@@ -1775,12 +1779,16 @@ func LoadRepoConfigWithRawCtx(ctx context.Context, repoPath string) (*RepoConfig
 	if err != nil {
 		return nil, nil, err
 	}
-	return parseRepoConfig(data)
+	return parseRepoConfigWithMinSeverity(data, explicitMinSeverity)
 }
 
 // parseRepoConfig decodes and validates repository config file contents. It
 // depends on nothing but data, so equal bytes always give an equal result.
 func parseRepoConfig(data []byte) (*RepoConfig, map[string]any, error) {
+	return parseRepoConfigWithMinSeverity(data, "")
+}
+
+func parseRepoConfigWithMinSeverity(data []byte, explicitMinSeverity string) (*RepoConfig, map[string]any, error) {
 	raw := make(map[string]any)
 	if _, err := toml.Decode(string(data), &raw); err != nil {
 		return nil, nil, err
@@ -1802,6 +1810,9 @@ func parseRepoConfig(data []byte) (*RepoConfig, map[string]any, error) {
 	}
 	if err := validateExperimentEntries(cfg.Experiments, false); err != nil {
 		return nil, nil, fmt.Errorf("config: %w", markExperimentConfigError(err))
+	}
+	if explicitMinSeverity != "" {
+		cfg.ReviewMinSeverity = explicitMinSeverity
 	}
 	if err := cfg.Validate(); err != nil {
 		return nil, nil, fmt.Errorf("config: %w", err)
@@ -2061,6 +2072,10 @@ func RepoCIReviewDefaultBranchAtRef(repoPath, ref string) *bool {
 // from a git ref. The raw map preserves whether zero values were explicitly
 // configured, which experiment overlays need for recursive merging.
 func LoadRepoConfigFromRefWithRaw(ctx context.Context, repoPath, ref string) (*RepoConfig, map[string]any, error) {
+	return loadRepoConfigFromRefWithRaw(ctx, repoPath, ref, "")
+}
+
+func loadRepoConfigFromRefWithRaw(ctx context.Context, repoPath, ref, explicitMinSeverity string) (*RepoConfig, map[string]any, error) {
 	data, err := git.ReadPolicyFile(ctx, repoPath, ref, ".roborev.toml")
 	if err != nil {
 		if errors.Is(err, git.ErrUnresolvedLink) {
@@ -2087,6 +2102,9 @@ func LoadRepoConfigFromRefWithRaw(ctx context.Context, repoPath, ref string) (*R
 		return nil, nil, fmt.Errorf(
 			"experiment config at %s: %w", ref, markExperimentConfigError(err),
 		)
+	}
+	if explicitMinSeverity != "" {
+		cfg.ReviewMinSeverity = explicitMinSeverity
 	}
 	if err := cfg.Validate(); err != nil {
 		return nil, nil, &ConfigParseError{Ref: ref, Err: err}
@@ -2366,6 +2384,10 @@ func ResolveAutoClosePassingReviews(repoPath string, globalCfg *Config) bool {
 // that has only REVIEW.md (or no repo config at all), while an untracked local
 // .roborev.toml still applies during local setup.
 func LoadUntrackedRepoConfig(ctx context.Context, repoPath string) (*RepoConfig, error) {
+	return loadUntrackedRepoConfigWithMinSeverity(ctx, repoPath, "")
+}
+
+func loadUntrackedRepoConfigWithMinSeverity(ctx context.Context, repoPath, explicitMinSeverity string) (*RepoConfig, error) {
 	path := RepoConfigPathCtx(ctx, repoPath)
 	// When RepoConfigPathCtx falls back to the main worktree, it has already
 	// verified that the file is untracked there.
@@ -2382,7 +2404,7 @@ func LoadUntrackedRepoConfig(ctx context.Context, repoPath string) (*RepoConfig,
 	if err != nil {
 		return nil, err
 	}
-	cfg, _, err := parseRepoConfig(data)
+	cfg, _, err := parseRepoConfigWithMinSeverity(data, explicitMinSeverity)
 	return cfg, err
 }
 

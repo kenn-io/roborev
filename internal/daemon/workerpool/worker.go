@@ -842,6 +842,18 @@ func (checkout preparedJobCheckout) resolvedConfigRepoPath() string {
 	return checkout.promptRepoPath
 }
 
+func resolveJobMinSeverity(
+	ctx context.Context,
+	job *storage.ReviewJob,
+	configRepoPath string,
+	cfg *config.Config,
+) (string, error) {
+	if job.IsDirtyJob() {
+		return config.ResolveReviewMinSeverity("", configRepoPath, cfg)
+	}
+	return config.ResolveTrustedReviewMinSeverity(ctx, "", configRepoPath, cfg)
+}
+
 func cleanupStaleSnapshotsForJob(
 	builder *prompt.Builder,
 	checkout preparedJobCheckout,
@@ -1520,7 +1532,7 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 		// CI jobs store their threshold at enqueue. A supplied prompt replaces
 		// only the prompt, so its threshold resolves like an ordinary review's.
 		if job.Source == storage.JobSourceReviewPrompt && !events.HasSuppliedReviewSettings(job) && effectiveMinSeverity == "" {
-			resolved, resErr := config.ResolveReviewMinSeverity("", checkout.resolvedConfigRepoPath(), cfg)
+			resolved, resErr := resolveJobMinSeverity(ctx, job, checkout.resolvedConfigRepoPath(), cfg)
 			if resErr != nil {
 				log.Printf("[%s] Error resolving min-severity: %v", workerID, resErr)
 				wp.failOrRetryContext(ctx, workerID, job, job.Agent, fmt.Sprintf("resolve min-severity: %v", resErr))
@@ -1571,9 +1583,10 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 		pb = pb.WithBinaryEvidence(settings.BinaryEvidence)
 
 		// Attributed jobs use the frozen plan verbatim, including an explicit
-		// empty value. Ordinary jobs keep the legacy config cascade.
+		// empty value. Ordinary committed reviews resolve from the trusted
+		// default branch; dirty reviews keep the checkout config.
 		if effectiveMinSeverity == "" && job.FrozenExperimentPlan == nil {
-			resolved, resErr := config.ResolveReviewMinSeverity("", checkout.resolvedConfigRepoPath(), cfg)
+			resolved, resErr := resolveJobMinSeverity(ctx, job, checkout.resolvedConfigRepoPath(), cfg)
 			if resErr != nil {
 				log.Printf("[%s] Error resolving min-severity: %v", workerID, resErr)
 				wp.failOrRetryContext(ctx, workerID, job, job.Agent, fmt.Sprintf("resolve min-severity: %v", resErr))

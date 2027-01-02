@@ -59,6 +59,12 @@ type ExperimentSelectionInput struct {
 	Global   *Config
 	Repo     *RepoConfig
 	RawRepo  map[string]any
+	// ExperimentDefsRepo, when OverrideExperimentDefs is true, supplies
+	// repository-level [experiments.*] definitions independently of Repo and
+	// RawRepo so committed reviews read experiment definitions from the trusted
+	// default branch without discarding branch reviewers or panels.
+	ExperimentDefsRepo     *RepoConfig
+	OverrideExperimentDefs bool
 }
 
 // ExperimentAssignment is immutable attribution stored with a review unit.
@@ -307,7 +313,11 @@ func SelectReviewExperiment(in ExperimentSelectionInput) (ExperimentSelection, e
 	}
 	result.SubjectHash = hashExperimentSubject(in.Subject)
 
-	selectedID, selected, err := experimentForWorkflow(in.Global, in.Repo, in.Workflow)
+	defsRepo := in.Repo
+	if in.OverrideExperimentDefs {
+		defsRepo = in.ExperimentDefsRepo
+	}
+	selectedID, selected, err := experimentForWorkflow(in.Global, defsRepo, in.Workflow)
 	if err != nil {
 		return ExperimentSelection{}, err
 	}

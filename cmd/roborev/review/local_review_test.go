@@ -360,3 +360,43 @@ func TestClaudeUsesConfiguredAPIKey(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalReviewMinSeverityUsesDefaultBranchForCommittedChanges(t *testing.T) {
+	const mediumFinding = `{"schema_version":4,"verdict":"fail","summary":"Medium defect.","findings":[{"severity":"medium","kind":"defect","confidence":0.9,"problem":"Missing nil check.","fix":"Guard nil.","file":"app.go","start_line":1,"end_line":1}]}`
+
+	repo := testutil.NewTestRepoWithCommit(t)
+	repo.CommitFile(".roborev.toml", "review_min_severity = \"high\"\n", "default threshold")
+	repo.RunGit("checkout", "-b", "feature")
+	repo.CommitFile(".roborev.toml", "review_min_severity = \"low\"\n", "lower threshold on branch")
+	head := repo.CommitFile("app.go", "package app\nfunc run() {}\n", "add code")
+
+	a := &agent.FakeAgent{
+		NameStr: "local-trusted-min-severity",
+		ReviewFn: func(_ context.Context, _, _, _ string, _ io.Writer) (string, error) {
+			return mediumFinding, nil
+		},
+	}
+	agent.RegisterForTest(t, a)
+
+	// Committed review must use default branch ("high"), so the medium finding passes.
+	cmd := ReviewCmd()
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"--local", "--repo", repo.Root, "--agent", a.Name(), head})
+	require.NoError(t, cmd.Execute(), "committed local review must use default branch review_min_severity")
+
+	// Explicit --min-severity flag still overrides the default branch.
+	cmdExplicit := ReviewCmd()
+	cmdExplicit.SetOut(io.Discard)
+	cmdExplicit.SetErr(io.Discard)
+	cmdExplicit.SetArgs([]string{"--local", "--repo", repo.Root, "--agent", a.Name(), "--min-severity", "low", head})
+	clitest.RequireExitCode(t, cmdExplicit.Execute(), 1)
+
+	// Uncommitted (--dirty) review keeps checkout review_min_severity ("low").
+	require.NoError(t, os.WriteFile(filepath.Join(repo.Root, "dirty.go"), []byte("package app\n"), 0o600))
+	cmdDirty := ReviewCmd()
+	cmdDirty.SetOut(io.Discard)
+	cmdDirty.SetErr(io.Discard)
+	cmdDirty.SetArgs([]string{"--local", "--repo", repo.Root, "--agent", a.Name(), "--dirty"})
+	clitest.RequireExitCode(t, cmdDirty.Execute(), 1)
+}
