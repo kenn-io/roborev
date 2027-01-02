@@ -3306,31 +3306,34 @@ func (s *Server) humaEnqueue(
 	var experiment *config.ExperimentAssignment
 	if descriptor.Prompt == "" {
 		isDirty := descriptor.GitRef == "dirty" || descriptor.DiffContent != "" || len(descriptor.DirtyFiles) > 0
-		expRepoCfg, expRawRepoCfg := repoCfg, rawRepoCfg
-		if !isDirty && req.ReviewSettings == nil {
-			trustedCfg, trustedRaw, trustErr := config.LoadTrustedRepoConfigWithRaw(ctx, resolutionPath)
-			if trustErr != nil {
-				return errorJSON(http.StatusBadRequest, fmt.Sprintf("resolve trusted repo config: %v", trustErr)), nil
-			}
-			expRepoCfg, expRawRepoCfg = trustedCfg, trustedRaw
-		}
-		selection, selectErr := config.SelectReviewExperiment(config.ExperimentSelectionInput{
+		selectIn := config.ExperimentSelectionInput{
 			Workflow: config.ExperimentWorkflowReview,
 			Subject: config.ExperimentSubject{
 				Repository: repo.Identity,
 				Branch:     req.Branch,
 			},
 			Global:  cfg,
-			Repo:    expRepoCfg,
-			RawRepo: expRawRepoCfg,
-		})
+			Repo:    repoCfg,
+			RawRepo: rawRepoCfg,
+		}
+		if !isDirty && req.ReviewSettings == nil {
+			trustedCfg, trustErr := config.LoadTrustedRepoConfig(ctx, resolutionPath)
+			if trustErr != nil {
+				return errorJSON(http.StatusBadRequest, fmt.Sprintf("resolve trusted repo config: %v", trustErr)), nil
+			}
+			selectIn.ExperimentDefsRepo = trustedCfg
+			selectIn.OverrideExperimentDefs = true
+		}
+		selection, selectErr := config.SelectReviewExperiment(selectIn)
 		if selectErr != nil {
 			return errorJSON(http.StatusBadRequest, fmt.Sprintf("select review experiment: %v", selectErr)), nil
 		}
+		repoCfg = selection.RepoConfig
+		if selection.RawRepoConfig != nil {
+			rawRepoCfg = selection.RawRepoConfig
+		}
 		experiment = selection.Assignment
 		if experiment != nil {
-			repoCfg = selection.RepoConfig
-			rawRepoCfg = selection.RawRepoConfig
 			if isDirty {
 				descriptor.MinSeverity, selectErr = config.ResolveReviewMinSeverityFromConfig(
 					normalizedMinSev, repoCfg, cfg,

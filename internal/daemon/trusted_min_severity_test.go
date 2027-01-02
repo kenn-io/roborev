@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -202,5 +204,63 @@ review_min_severity = "high"
 		stored, review := runJob(t, server, db, job.ID)
 		assert.Equal("high", stored.MinSeverity)
 		assert.Equal(1, *review.VerdictBool)
+	})
+
+	t.Run("zero-ratio default experiment preserves branch reviewers and branch-defined panels", func(t *testing.T) {
+		assert := assert.New(t)
+		server, db, _ := newTestServer(t)
+		fakeClaude := filepath.Join(t.TempDir(), "fake-claude")
+		require.NoError(t, os.WriteFile(fakeClaude, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+		server.configWatcher.Config().ClaudeCodeCmd = fakeClaude
+
+		repo := testutil.NewGitRepo(t)
+		repo.CommitFile(".roborev.toml", `
+review_agent = "claude-code"
+review_model = "default-model"
+review_min_severity = "low"
+
+[experiments.zero-pct]
+enabled = true
+ratio = 0.0
+workflows = ["review"]
+
+[experiments.zero-pct.config]
+review_min_severity = "high"
+`, "default branch config with 0% experiment")
+		repo.Run("checkout", "-b", "feature")
+		repo.CommitFile(".roborev.toml", `
+review_agent = "test"
+review_model = "branch-model"
+review_min_severity = "critical"
+
+[review.subagents.branch_member]
+agent = "test"
+review_type = "default"
+
+[review.panels.branch_panel]
+members = ["branch_member"]
+synthesis_agent = "test"
+`, "branch defines reviewer and panel")
+		head := repo.CommitFile("app.go", "package app\nfunc run() {}\n", "feature commit")
+
+		// Single review keeps the branch's review_agent and review_model while
+		// freezing the trusted default branch's review_min_severity.
+		single := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
+			RepoPath: repo.Path(), GitRef: head, Branch: "feature",
+		})
+		assert.Equal("test", single.Agent)
+		assert.Equal("branch-model", single.Model)
+		assert.Equal("low", single.MinSeverity)
+
+		// Panel defined only on the branch is still accepted and freezes the
+		// trusted default branch's review_min_severity.
+		panelResp := enqueuePanelViaHTTP(t, server, daemonapi.EnqueueRequest{
+			RepoPath: repo.Path(), GitRef: head, Branch: "feature", Panel: "branch_panel",
+		})
+		members, err := db.GetPanelMembers(panelResp.PanelRunUUID)
+		require.NoError(t, err)
+		require.Len(t, members, 1)
+		assert.Equal("test", members[0].Agent)
+		assert.Equal("low", members[0].MinSeverity)
 	})
 }
