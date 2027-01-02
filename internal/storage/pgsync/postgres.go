@@ -497,6 +497,7 @@ func (p *PgPool) EnsureSchema(ctx context.Context) error {
 		}
 	}
 	p.ensureSearchVectorsSchema(ctx)
+	p.ensureMachineInstancesSchema(ctx)
 
 	if currentVersion < 24 {
 		if err := p.maintainLegacyReviews(ctx, false); err != nil {

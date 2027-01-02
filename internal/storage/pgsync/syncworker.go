@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"uuid"
 
@@ -49,31 +50,33 @@ func syncConnectMessage(err error) string {
 
 // SyncWorker handles background synchronization between SQLite and PostgreSQL
 type SyncWorker struct {
-	db              *storage.DB
-	cfg             config.SyncConfig
-	pgPool          *PgPool
-	connectMessage  string
-	pgReachable     bool
-	healthCheckedAt time.Time
-	healthPinging   bool
-	healthCtx       context.Context //nolint:containedctx // owns probes for the current pool's lifetime
-	healthCancel    context.CancelFunc
-	stopCh          chan struct{}
-	doneCh          chan struct{}
-	mu              sync.Mutex          // protects running, pgPool, health state, and callbacks
-	syncMu          *semaphore.Weighted // queues sync operations in arrival order
-	connectMu       *semaphore.Weighted // serializes connect operations
-	running         bool
-	skipInitialSync bool  // when true, skip the immediate doSync on connect
-	working         bool  // protected by syncMu; requires a completed push and pull
-	passError       error // protected by syncMu; remote errors swallowed during push
-	resumeComments  int64 // protected by syncMu; comment scan after a capped manual push
-	onSyncFailed    func(string)
-	afterPullWrite  func()
-	afterPull       func()
-	pullWrote       bool // protected by syncMu
-	sourcesChecked  bool // protected by syncMu
-	afterReviewPush func([]string)
+	db                 *storage.DB
+	cfg                config.SyncConfig
+	pgPool             *PgPool
+	instanceID         uuid.UUID
+	duplicateMachineID atomic.Bool
+	connectMessage     string
+	pgReachable        bool
+	healthCheckedAt    time.Time
+	healthPinging      bool
+	healthCtx          context.Context //nolint:containedctx // owns probes for the current pool's lifetime
+	healthCancel       context.CancelFunc
+	stopCh             chan struct{}
+	doneCh             chan struct{}
+	mu                 sync.Mutex          // protects running, pgPool, health state, and callbacks
+	syncMu             *semaphore.Weighted // queues sync operations in arrival order
+	connectMu          *semaphore.Weighted // serializes connect operations
+	running            bool
+	skipInitialSync    bool  // when true, skip the immediate doSync on connect
+	working            bool  // protected by syncMu; requires a completed push and pull
+	passError          error // protected by syncMu; remote errors swallowed during push
+	resumeComments     int64 // protected by syncMu; comment scan after a capped manual push
+	onSyncFailed       func(string)
+	afterPullWrite     func()
+	afterPull          func()
+	pullWrote          bool // protected by syncMu
+	sourcesChecked     bool // protected by syncMu
+	afterReviewPush    func([]string)
 }
 
 // SetOnSyncFailed registers a callback for the first failure of each outage.
@@ -253,13 +256,48 @@ func (w *SyncWorker) PublishSearchVectors(
 // NewSyncWorker creates a new sync worker
 func NewSyncWorker(db *storage.DB, cfg config.SyncConfig) *SyncWorker {
 	return &SyncWorker{
-		db:        db,
-		cfg:       cfg,
-		stopCh:    make(chan struct{}),
-		doneCh:    make(chan struct{}),
-		syncMu:    semaphore.NewWeighted(1),
-		connectMu: semaphore.NewWeighted(1),
+		db:         db,
+		cfg:        cfg,
+		instanceID: uuid.New(),
+		stopCh:     make(chan struct{}),
+		doneCh:     make(chan struct{}),
+		syncMu:     semaphore.NewWeighted(1),
+		connectMu:  semaphore.NewWeighted(1),
 	}
+}
+
+func (w *SyncWorker) ensureInstanceID() uuid.UUID {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.instanceID == uuid.Nil() {
+		w.instanceID = uuid.New()
+	}
+	return w.instanceID
+}
+
+// DuplicateMachineWarning returns a warning when PostgreSQL observed another
+// active daemon syncing with this machine's machine_id within the last 24 hours.
+func (w *SyncWorker) DuplicateMachineWarning() string {
+	if !w.duplicateMachineID.Load() {
+		return ""
+	}
+	return "another active daemon is syncing with the same machine ID; if you copied reviews.db to another machine, give each machine its own database or machine_id"
+}
+
+func (w *SyncWorker) touchMachineInstance(ctx context.Context, pool *PgPool) error {
+	if w.db == nil {
+		return nil
+	}
+	machineID, err := w.db.GetMachineID()
+	if err != nil {
+		return fmt.Errorf("get machine ID: %w", err)
+	}
+	dup, err := pool.TouchMachineInstance(ctx, machineID, w.cfg.MachineName, w.ensureInstanceID())
+	if err != nil {
+		return err
+	}
+	w.duplicateMachineID.Store(dup)
+	return nil
 }
 
 // SetSkipInitialSync disables the immediate doSync that normally
@@ -500,6 +538,13 @@ func (w *SyncWorker) SyncNowWithProgress(parent context.Context, progressFn func
 
 	w.passError = nil
 	stats := &SyncStats{}
+
+	if err := w.touchMachineInstance(ctx, pool); err != nil {
+		if parent.Err() != nil {
+			return nil, parent.Err()
+		}
+		log.Printf("Sync: warning: failed to update machine instance: %v", err)
+	}
 
 	// Push local changes (limited batches to ensure pull still runs)
 	// Cap at 20 batches (500 items at 25/batch) to prevent infinite push loops
@@ -801,10 +846,12 @@ func (w *SyncWorker) connect(parent context.Context, timeout time.Duration) (_ b
 		return false, fmt.Errorf("get machine ID: %w", err)
 	}
 
-	if err := pool.RegisterMachine(ctx, machineID, w.cfg.MachineName); err != nil {
+	dup, err := pool.RegisterMachineInstance(ctx, machineID, w.cfg.MachineName, w.ensureInstanceID())
+	if err != nil {
 		pool.Close()
 		return false, fmt.Errorf("register machine: %w", err)
 	}
+	w.duplicateMachineID.Store(dup)
 
 	w.mu.Lock()
 	w.pgPool = pool
@@ -972,6 +1019,14 @@ func (w *SyncWorker) syncPass(parent context.Context, timeout time.Duration, cur
 	w.lockSync()
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
+
+	if err := w.touchMachineInstance(ctx, pool); err != nil {
+		if parent.Err() != nil {
+			w.syncMu.Release(1)
+			return parent.Err()
+		}
+		log.Printf("Sync: warning: failed to update machine instance: %v", err)
+	}
 
 	// Push all local changes to PostgreSQL (loop until no more pending)
 	var totalJobs, totalReviews, totalResponses int
