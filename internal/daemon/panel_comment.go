@@ -29,8 +29,12 @@ func (s *Server) humaPanelComment(_ context.Context, input *PanelCommentInput) (
 	if synthesis == nil {
 		return nil, huma.Error404NotFound("panel not found")
 	}
-	if synthesis.Status != storage.JobStatusDone && synthesis.Status != storage.JobStatusFailed {
+	switch synthesis.Status {
+	case storage.JobStatusQueued, storage.JobStatusRunning:
 		return nil, huma.Error409Conflict("the panel's synthesis has not finished")
+	case storage.JobStatusCanceled:
+		// 409 invites a retry, and a canceled panel never gets a comment.
+		return nil, huma.Error410Gone("the panel was canceled")
 	}
 	head := synthesis.GitRef
 	if _, end, ok := git.ParseRange(head); ok {

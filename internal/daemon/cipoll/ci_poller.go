@@ -3162,14 +3162,18 @@ func (p *CIPoller) preparePanelComment(ctx context.Context, row *cistore.CIPanel
 }
 
 // PanelComment renders the comment the CI poller would post for a finished
-// panel under its default comment settings.
+// panel under its default comment settings. It is ready to post: it carries the
+// marker that identifies roborev's comments and fits GitHub's length limit.
 func PanelComment(db *storage.DB, run uuid.UUID, headSHA string) (string, error) {
 	members, err := db.GetPanelMemberReviews(run)
 	if err != nil {
 		return "", fmt.Errorf("load panel members: %w", err)
 	}
 	comment, err := renderPanelComment(db, run, headSHA, members, panelCommentPolicy{whenClean: true})
-	return comment.body, err
+	if err != nil {
+		return "", err
+	}
+	return ghpkg.PrepareBody(comment.body), nil
 }
 
 type panelCommentPolicy struct {
