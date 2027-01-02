@@ -154,12 +154,12 @@ func SetProbedSignOut(name, command string, missing bool) {
 // ProbeSignIn checks supported agents without starting a review.
 func ProbeSignIn(ctx context.Context, a Agent) {
 	p, ok := a.(interface {
-		signInProbe(ctx context.Context) ([]string, []string, bool)
+		signInProbe() ([]string, []string, bool)
 	})
 	if !ok {
 		return
 	}
-	args, env, ok := p.signInProbe(ctx)
+	args, env, ok := p.signInProbe()
 	if !ok {
 		return
 	}

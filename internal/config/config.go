@@ -309,7 +309,6 @@ type Config struct {
 	HookTimeoutSeconds         int                             `toml:"hook_timeout_seconds" comment:"Post-commit hook request timeout in seconds. 0 or negative uses the platform default (3 on most systems, 30 on Windows where git subprocess spawns are slow)."`
 	PromptRetentionDays        int                             `toml:"prompt_retention_days" comment:"Delete stored prompts of finished review and range jobs after this many days; reviews are kept. 0 or negative keeps prompts forever."`
 	JobLogRetentionDays        int                             `toml:"job_log_retention_days" comment:"Delete job log files after this many days (default: 30). 0 or negative keeps logs forever."`
-	AgentEnvAllowlist          []string                        `toml:"agent_env_allowlist" comment:"Optional list of environment variable names agents may inherit from the daemon. Empty inherits all except stripped credentials."`
 	AgentQuotaCooldown         string                          `toml:"agent_quota_cooldown" comment:"Maximum daemon-wide cooldown after an agent quota error, as a Go duration such as 30m."`
 	ReviewReasoning            string                          `toml:"review_reasoning" comment:"Default reasoning for reviews. Legacy: fast, standard, thorough, maximum. Exact: low, medium, high, xhigh, max."`
 	FixReasoning               string                          `toml:"fix_reasoning" comment:"Default reasoning for compact, panel synthesis, and analyze --fix. Legacy: fast, standard, thorough, maximum. Exact: low, medium, high, xhigh, max."`
@@ -843,23 +842,7 @@ func (c *Config) validateDaemonValues() error {
 	if err := validateCICommentMinConfidence(c.CI.CommentMinConfidence); err != nil {
 		return err
 	}
-	if err := validateAgentEnvAllowlist(c.AgentEnvAllowlist); err != nil {
-		return err
-	}
 	return validateCICommentMaxFindings(c.CI.CommentMaxFindings)
-}
-
-func validateAgentEnvAllowlist(keys []string) error {
-	for _, raw := range keys {
-		key := strings.TrimSpace(raw)
-		if key == "" {
-			return fmt.Errorf("agent_env_allowlist entries must not be empty")
-		}
-		if strings.ContainsAny(key, "=\r\n\x00") {
-			return fmt.Errorf("agent_env_allowlist entry %q must be an environment variable name", raw)
-		}
-	}
-	return nil
 }
 
 // validateServerAddr rejects an address that neither the daemon nor its
@@ -1255,10 +1238,7 @@ func LoadGlobalClientFrom(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := errors.Join(
-		normalizeClientConfig(cfg),
-		validateAgentEnvAllowlist(cfg.AgentEnvAllowlist),
-	); err != nil {
+	if err := normalizeClientConfig(cfg); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	cfg.daemonErrs = applyDaemonSections(cfg)
@@ -1272,10 +1252,7 @@ func LoadGlobalFrom(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := errors.Join(
-		errors.Join(cfg.daemonErrs...),
-		validateAgentMemoryMaxMB(cfg.AgentMemoryMaxMB),
-	); err != nil {
+	if err := errors.Join(errors.Join(cfg.daemonErrs...), validateAgentMemoryMaxMB(cfg.AgentMemoryMaxMB)); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	return cfg, nil
@@ -1834,7 +1811,7 @@ func parseRepoConfig(data []byte) (*RepoConfig, map[string]any, error) {
 }
 
 func validateRepoConfigScope(md toml.MetaData) error {
-	for _, key := range []string{"agentsview", "search", "review_mcp_config", "review_mcp_allowed_tools", "agent_env_allowlist"} {
+	for _, key := range []string{"agentsview", "search", "review_mcp_config", "review_mcp_allowed_tools"} {
 		if md.IsDefined(key) {
 			return fmt.Errorf(
 				"repository config key %q is global-only; move it to ~/.roborev/config.toml",

@@ -82,7 +82,7 @@ func (a *GeminiAgent) CommandName() string {
 	return a.Command
 }
 
-func (a *GeminiAgent) signInProbe(_ context.Context) ([]string, []string, bool) {
+func (a *GeminiAgent) signInProbe() ([]string, []string, bool) {
 	return []string{"login", "--status"}, nil, a.usesAntigravity()
 }
 

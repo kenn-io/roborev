@@ -68,7 +68,6 @@ func (bw *boundedWriter) Write(p []byte) (n int, err error) {
 // acpClient implements the acp.Client interface to handle agent responses
 type acpClient struct {
 	ciReviewDir         string
-	envAllowlist        []string
 	agent               *ACPAgent
 	output              io.Writer
 	result              *bytes.Buffer
@@ -349,17 +348,12 @@ func (c *acpClient) CreateTerminal(ctx context.Context, params acp.CreateTermina
 	cmd.WaitDelay = time.Second
 
 	// The agent chooses this command line, so it is the most direct
-	// exfiltration channel there is: apply any agent_env_allowlist and never
-	// hand it forge credentials (see launch/forge_env.go). cmd.Environ() rather
-	// than os.Environ() so the PWD fix-up for cmd.Dir above survives. The strip
-	// is not logged here: the agent process launch in acp_agent.go already named
-	// the removed variables from the same environment, and a review can open
-	// many terminals.
-	envCtx := ctx
-	if len(c.envAllowlist) > 0 {
-		envCtx = launch.WithEnvAllowlist(envCtx, c.envAllowlist)
-	}
-	env := launch.StripUntrustedEnv(launch.ApplyEnvAllowlist(envCtx, cmd.Environ()))
+	// exfiltration channel there is: never hand it forge credentials
+	// (see launch/forge_env.go). cmd.Environ() rather than os.Environ() so the PWD
+	// fix-up for cmd.Dir above survives. The strip is not logged here: the
+	// agent process launch in acp_agent.go already named the removed variables
+	// from the same environment, and a review can open many terminals.
+	env := launch.StripUntrustedEnv(cmd.Environ())
 	for _, envVar := range params.Env {
 		env = append(env, fmt.Sprintf("%s=%s", envVar.Name, envVar.Value))
 	}

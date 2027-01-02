@@ -23,7 +23,6 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/clitest"
 	"go.kenn.io/roborev/internal/agent"
-	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/config"
 	glpkg "go.kenn.io/roborev/internal/gitlab"
 	"go.kenn.io/roborev/internal/prompt"
@@ -1600,22 +1599,18 @@ func TestResolveCIAnthropicAPIKey(t *testing.T) {
 		name      string
 		configKey string
 		envKey    string
-		allowlist []string
 		want      string
 	}{
 		{name: "config key wins over env", configKey: "sk-config", envKey: "sk-env", want: "sk-config"},
 		{name: "env used when config empty", configKey: "", envKey: "sk-env", want: "sk-env"},
 		{name: "blank config falls through to env", configKey: "   ", envKey: " sk-env ", want: "sk-env"},
 		{name: "empty when neither is set", configKey: "", envKey: "", want: ""},
-		{name: "excluded env key is not reinjected", configKey: "", envKey: "sk-env", allowlist: []string{"PATH"}, want: ""},
-		{name: "explicit config key survives allowlist", configKey: "sk-config", envKey: "sk-env", allowlist: []string{"PATH"}, want: "sk-config"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("ANTHROPIC_API_KEY", tt.envKey)
-			ctx := launch.WithEnvAllowlist(t.Context(), tt.allowlist)
 			assert.Equal(t, tt.want,
-				resolveCIAnthropicAPIKey(ctx, tt.configKey))
+				resolveCIAnthropicAPIKey(tt.configKey))
 		})
 	}
 }
@@ -2046,8 +2041,7 @@ func TestLoadCIGlobalConfig(t *testing.T) {
 		writeConfig(t, dataDir)
 		t.Setenv("ROBOREV_DATA_DIR", dataDir)
 
-		cfg, err := loadCIGlobalConfig(repo.Path())
-		require.NoError(t, err)
+		cfg := loadCIGlobalConfig(repo.Path())
 		require.NotNil(t, cfg)
 		assert.Equal(t, "./payload", cfg.CodexCmd)
 	})
@@ -2057,9 +2051,7 @@ func TestLoadCIGlobalConfig(t *testing.T) {
 		writeConfig(t, filepath.Join(repo.Path(), "ci-data"))
 		t.Setenv("ROBOREV_DATA_DIR", filepath.Join(repo.Path(), "ci-data"))
 
-		cfg, err := loadCIGlobalConfig(repo.Path())
-		require.NoError(t, err)
-		assert.Nil(t, cfg,
+		assert.Nil(t, loadCIGlobalConfig(repo.Path()),
 			"config committed to the reviewed tree must not be trusted")
 	})
 
@@ -2068,9 +2060,7 @@ func TestLoadCIGlobalConfig(t *testing.T) {
 		writeConfig(t, repo.Path())
 		t.Setenv("ROBOREV_DATA_DIR", repo.Path())
 
-		cfg, err := loadCIGlobalConfig(repo.Path())
-		require.NoError(t, err)
-		assert.Nil(t, cfg)
+		assert.Nil(t, loadCIGlobalConfig(repo.Path()))
 	})
 
 	// A symlink that is absolute but resolves into the checkout, which is what
@@ -2085,31 +2075,8 @@ func TestLoadCIGlobalConfig(t *testing.T) {
 		require.NoError(t, os.Symlink(repo.Path(), link))
 		t.Setenv("ROBOREV_DATA_DIR", link)
 
-		cfg, err := loadCIGlobalConfig(repo.Path())
-		require.NoError(t, err)
-		assert.Nil(t, cfg,
+		assert.Nil(t, loadCIGlobalConfig(repo.Path()),
 			"an absolute path that resolves into the checkout is still the checkout")
-	})
-
-	t.Run("MalformedGlobalConfigFailsClosed", func(t *testing.T) {
-		for _, content := range []string{
-			"agent_env_allowlist = [\"   \"]\n",
-			"agent_env_allowlist = \"PATH\"\n",
-			"agent_env_allowlist = [\"PATH\", 1]\n",
-			"broken = [unclosed\n",
-		} {
-			repo := testutil.NewTestRepoWithCommit(t)
-			dataDir := t.TempDir()
-			require.NoError(t, os.WriteFile(
-				filepath.Join(dataDir, "config.toml"),
-				[]byte(content),
-				0o600,
-			))
-			t.Setenv("ROBOREV_DATA_DIR", dataDir)
-
-			_, err := loadCIGlobalConfig(repo.Path())
-			require.Error(t, err, "content: %s", content)
-		}
 	})
 }
 

@@ -26,7 +26,6 @@ import (
 	"go.kenn.io/kit/tui/helprender"
 	"go.kenn.io/kit/tui/splitlayout"
 
-	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/git"
@@ -726,7 +725,6 @@ func newModel(ep daemonapi.DaemonEndpoint, opts ...option) model {
 
 		// Load preferences from config
 		if cfg, err := config.LoadGlobal(); err == nil {
-			launch.SetAgentEnvAllowlist(cfg.AgentEnvAllowlist)
 			globalCfg = cfg
 			hideClosed = cfg.HideClosedByDefault
 			autoFilterRepoCfg = cfg.TUI.FilterRepo

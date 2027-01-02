@@ -1,4 +1,4 @@
-package launch_test
+package launch
 
 import (
 	"os/exec"
@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent/agenttest"
-	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/testutil"
 )
 
@@ -33,7 +32,7 @@ func TestCIReviewGitCapabilities(t *testing.T) {
 	t.Setenv("GIT_ASKPASS", helper)
 	t.Setenv("SSH_ASKPASS", helper)
 	t.Setenv("SSH_AUTH_SOCK", filepath.Join(t.TempDir(), "agent.sock"))
-	ciCtx, cleanup, err := launch.WithCIReview(t.Context())
+	ciCtx, cleanup, err := WithCIReview(t.Context())
 	require.NoError(t, err)
 	t.Cleanup(cleanup)
 	credentialInput := "protocol=https\nhost=example.com\n\n"
@@ -48,7 +47,7 @@ func TestCIReviewGitCapabilities(t *testing.T) {
 			cmd := exec.CommandContext(ctx, "git", "credential", "fill")
 			cmd.Dir = repo.Path()
 			cmd.Stdin = strings.NewReader(credentialInput)
-			launch.ConfigureSubprocess(ctx, cmd)
+			ConfigureSubprocess(ctx, cmd)
 			out, err := cmd.CombinedOutput()
 			if ci {
 				require.Error(t, err)
@@ -62,14 +61,14 @@ func TestCIReviewGitCapabilities(t *testing.T) {
 	ctx := ciCtx
 	cmd := exec.CommandContext(ctx, "git", "config", "--get-all", "safe.directory")
 	cmd.Dir = repo.Path()
-	launch.ConfigureSubprocess(ctx, cmd)
+	ConfigureSubprocess(ctx, cmd)
 	out, err := cmd.Output()
 	require.NoError(t, err)
 	assert.Equal(t, repo.Path()+"\n", string(out))
 	for _, args := range [][]string{{"log", "-1", "--oneline"}, {"diff", "HEAD"}, {"status", "--porcelain"}} {
 		cmd := exec.CommandContext(ctx, "git", args...)
 		cmd.Dir = repo.Path()
-		launch.ConfigureSubprocess(ctx, cmd)
+		ConfigureSubprocess(ctx, cmd)
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, "%v: %s", args, out)
 	}
@@ -79,7 +78,7 @@ func TestCIReviewGitCapabilities(t *testing.T) {
 	} {
 		cmd := exec.CommandContext(ctx, "git", args...)
 		cmd.Dir = repo.Path()
-		launch.ConfigureSubprocess(ctx, cmd)
+		ConfigureSubprocess(ctx, cmd)
 		out, err := cmd.CombinedOutput()
 		require.Error(t, err, "%v unexpectedly succeeded: %s", args, out)
 	}

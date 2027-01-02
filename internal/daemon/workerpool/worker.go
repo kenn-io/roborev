@@ -1249,7 +1249,6 @@ func (wp *WorkerPool) ProcessJob(workerID string, job *storage.ReviewJob) {
 	defer cancel()
 	ctx = context.WithValue(ctx, jobTimeoutKey{}, jobTimeoutDuration)
 	ctx = config.RememberDefaultBranchConfigs(ctx)
-	ctx = launch.WithEnvAllowlist(ctx, cfg.AgentEnvAllowlist)
 	if job.IsCIReview() {
 		// CI jobs run in a checkout of the pull request head, so the agent
 		// must not load project configuration its author controls.

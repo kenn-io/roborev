@@ -257,14 +257,7 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 	// Load configs (warn on error, don't fail). Repository configuration and
 	// its relative custom-review files come from the trusted side of the
 	// reviewed range, never from the checkout under review.
-	rawGlobalCfg, cfgErr := loadCIGlobalConfig(root)
-	if cfgErr != nil {
-		return cfgErr
-	}
-	globalCfg := rawGlobalCfg.ForRepo(root)
-	if globalCfg != nil {
-		ctx = launch.WithEnvAllowlist(ctx, globalCfg.AgentEnvAllowlist)
-	}
+	globalCfg := loadCIGlobalConfig(root).ForRepo(root)
 	// Keep prompts, agents, synthesis, and finding locations on the same commits.
 	gitRef, refErr := git.FreezeRef(ctx, root, gitRef)
 	if refErr == nil && repoCfgRef == "" {
@@ -302,7 +295,7 @@ func runCIReview(ctx context.Context, opts ciReviewOpts) error {
 		cfgAnthropicKey = globalCfg.AnthropicAPIKey
 	}
 	agent.SetAnthropicAPIKey(
-		resolveCIAnthropicAPIKey(ctx, cfgAnthropicKey))
+		resolveCIAnthropicAPIKey(cfgAnthropicKey))
 
 	matrix, err := ciReviewMatrix(opts, repoCfg, repoRaw, globalCfg)
 	if err != nil {
@@ -505,20 +498,21 @@ func resolveCIReviewMinSeverity(
 // naming the checkout, and a symlink such as /proc/self/cwd that is absolute
 // but resolves inside it. Symlinks are resolved on both sides before the
 // comparison for that reason.
-func loadCIGlobalConfig(root string) (*config.Config, error) {
+func loadCIGlobalConfig(root string) *config.Config {
 	path := config.GlobalConfigPath()
 	if insideRepo(root, path) {
 		log.Printf(
 			"ci review: ignoring global config at %s: it resolves inside "+
 				"the repository under review, whose contents are not "+
 				"trusted (using defaults)", path)
-		return nil, nil
+		return nil
 	}
 	cfg, err := cli.LoadConfig()
 	if err != nil {
-		return nil, fmt.Errorf("ci review: load global config: %w", err)
+		log.Printf(
+			"ci review: load global config: %v (using defaults)", err)
 	}
-	return cfg, nil
+	return cfg
 }
 
 // insideRepo reports whether path lands inside root once both are resolved.
@@ -562,11 +556,11 @@ func resolveCIUpsert(
 	return config.ResolveCIUpsertComments(repoCfg, globalCfg)
 }
 
-func resolveCIAnthropicAPIKey(ctx context.Context, configKey string) string {
+func resolveCIAnthropicAPIKey(configKey string) string {
 	if key := strings.TrimSpace(configKey); key != "" {
 		return key
 	}
-	return strings.TrimSpace(launch.EnvValue(ctx, "ANTHROPIC_API_KEY"))
+	return strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY"))
 }
 
 func ciReviewMatrix(opts ciReviewOpts, repo *config.RepoConfig, raw map[string]any, global *config.Config) ([]config.AgentReviewType, error) {

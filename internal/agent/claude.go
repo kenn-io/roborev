@@ -94,12 +94,12 @@ func (a *ClaudeAgent) CommandName() string {
 	return a.Command
 }
 
-func (a *ClaudeAgent) signInProbe(ctx context.Context) ([]string, []string, bool) {
+func (a *ClaudeAgent) signInProbe() ([]string, []string, bool) {
 	model, baseURL, err := parseModel(a.Model)
 	if err != nil || baseURL != "" {
 		return nil, nil, false
 	}
-	env, err := buildClaudeEnv(launch.BaseEnv(ctx), model, baseURL)
+	env, err := buildClaudeEnv(os.Environ(), model, baseURL)
 	return []string{"auth", "status", "--text"}, env, err == nil
 }
 
@@ -297,7 +297,7 @@ func (a *ClaudeAgent) Review(ctx context.Context, repoPath, commitSHA, prompt st
 
 	cmd := procutil.CommandContext(ctx, a.Command, args...)
 	cmd.Dir = repoPath
-	env, err := buildClaudeEnv(launch.ApplyEnvAllowlist(ctx, cmd.Environ()), model, baseURL)
+	env, err := buildClaudeEnv(cmd.Environ(), model, baseURL)
 	if err != nil {
 		return "", err
 	}
@@ -498,10 +498,9 @@ func buildClaudeEnv(baseEnv []string, model, baseURL string) ([]string, error) {
 		// Route Claude Code to an OpenAI/Anthropic-compatible proxy
 		// (Ollama, LiteLLM, etc.). Pin all tier aliases to the same
 		// model so Claude's internal tier-switching stays on the proxy
-		// target. Proxy auth is opt-in via ROBOREV_CLAUDE_PROXY_TOKEN, read
-		// from the already-filtered baseEnv so agent_env_allowlist exclusions
-		// are honored. Trim whitespace; reject embedded control characters.
-		authToken := strings.TrimSpace(launch.EnvValueFrom(baseEnv, "ROBOREV_CLAUDE_PROXY_TOKEN"))
+		// target. Proxy auth is opt-in via ROBOREV_CLAUDE_PROXY_TOKEN.
+		// Trim whitespace; reject embedded control characters.
+		authToken := strings.TrimSpace(os.Getenv("ROBOREV_CLAUDE_PROXY_TOKEN"))
 		if strings.ContainsAny(authToken, "\n\r\x00") {
 			return nil, fmt.Errorf("ROBOREV_CLAUDE_PROXY_TOKEN must not contain control characters (newline, carriage return, or NUL)")
 		}
@@ -713,7 +712,7 @@ func (a *ClaudeAgent) schemaEnv(ctx context.Context, baseEnv []string, isolated 
 			return nil, fmt.Errorf("claude goal review requires a configured Anthropic API key or proxy model; OAuth is unavailable in isolated bare mode")
 		}
 	}
-	env, err := buildClaudeEnv(launch.ApplyEnvAllowlist(ctx, baseEnv), model, baseURL)
+	env, err := buildClaudeEnv(baseEnv, model, baseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -811,7 +810,7 @@ func (a *ClaudeAgent) ReviewWithSchema(
 	args = withUntrustedCheckoutArgs(ctx, args)
 	args = append(args, "--json-schema", string(schema))
 
-	env, err := buildClaudeEnv(launch.ApplyEnvAllowlist(ctx, repoEnviron(repoPath)), model, baseURL)
+	env, err := buildClaudeEnv(repoEnviron(repoPath), model, baseURL)
 	if err != nil {
 		return nil, err
 	}

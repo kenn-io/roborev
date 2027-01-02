@@ -14,7 +14,6 @@ import (
 	"github.com/fsnotify/fsnotify"
 
 	"go.kenn.io/roborev/internal/agent"
-	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemonapi"
 )
@@ -269,7 +268,6 @@ func (cw *ConfigWatcher) ReloadConfig() error {
 	agent.SetAllowUnsafeAgents(newCfg.AllowUnsafeAgents != nil && *newCfg.AllowUnsafeAgents)
 	agent.SetCodexSandboxDisabled(newCfg.DisableCodexSandbox)
 	agent.SetAnthropicAPIKey(newCfg.AnthropicAPIKey)
-	launch.SetAgentEnvAllowlist(newCfg.AgentEnvAllowlist)
 
 	// Log what changed (for debugging)
 	logConfigChanges(oldCfg, newCfg)

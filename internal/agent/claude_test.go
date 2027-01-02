@@ -375,15 +375,11 @@ func TestBuildClaudeEnv(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("ROBOREV_CLAUDE_PROXY_TOKEN", "sk-parent-only-ignored")
+			t.Setenv("ROBOREV_CLAUDE_PROXY_TOKEN", tt.proxyToken)
 			SetAnthropicAPIKey(tt.apiKey)
 			t.Cleanup(func() { SetAnthropicAPIKey("") })
 
-			baseEnv := slices.Clone(tt.baseEnv)
-			if tt.proxyToken != "" {
-				baseEnv = append(baseEnv, "ROBOREV_CLAUDE_PROXY_TOKEN="+tt.proxyToken)
-			}
-			env, err := buildClaudeEnv(baseEnv, tt.model, tt.baseURL)
+			env, err := buildClaudeEnv(tt.baseEnv, tt.model, tt.baseURL)
 			if tt.wantErrSubstr != "" {
 				require.ErrorContains(t, err, tt.wantErrSubstr)
 				return
@@ -432,52 +428,6 @@ func TestClaudeReviewWiresBuildClaudeEnv(t *testing.T) {
 	assert.Contains(t, env, "ANTHROPIC_BASE_URL=http://127.0.0.1:11434")
 	assert.Contains(t, env, "ANTHROPIC_AUTH_TOKEN=proxy")
 	assert.Contains(t, env, "CLAUDE_CODE_ENTRYPOINT=roborev")
-}
-
-func TestClaudeReviewProxyTokenHonorsEnvAllowlist(t *testing.T) {
-	t.Setenv("ROBOREV_CLAUDE_PROXY_TOKEN", "sk-proxy-allowlist-test")
-	SetAnthropicAPIKey("")
-	t.Cleanup(func() { SetAnthropicAPIKey("") })
-
-	for _, tc := range []struct {
-		name           string
-		allowlist      []string
-		wantAuthToken  string
-		wantProxyToken bool
-	}{
-		{
-			name:           "excluded by allowlist falls back to placeholder",
-			allowlist:      []string{"PATH", "HOME", "TMPDIR", "SystemRoot", "COMSPEC", "USERPROFILE", "TEMP", "TMP"},
-			wantAuthToken:  "ANTHROPIC_AUTH_TOKEN=proxy",
-			wantProxyToken: false,
-		},
-		{
-			name:           "included in allowlist forwards proxy token",
-			allowlist:      []string{"PATH", "HOME", "TMPDIR", "SystemRoot", "COMSPEC", "USERPROFILE", "TEMP", "TMP", "ROBOREV_CLAUDE_PROXY_TOKEN"},
-			wantAuthToken:  "ANTHROPIC_AUTH_TOKEN=sk-proxy-allowlist-test",
-			wantProxyToken: true,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			mock := mockAgentCLI(t, MockCLIOpts{
-				CaptureEnv:  true,
-				StdoutLines: []string{`{"type":"result","result":"ok"}`},
-			})
-			a := NewClaudeAgent(mock.CmdPath).WithModel("glm-5.1:cloud@http://127.0.0.1:11434").(*ClaudeAgent)
-			ctx := launch.WithEnvAllowlist(t.Context(), tc.allowlist)
-			_, err := a.Review(ctx, t.TempDir(), "deadbeef", "prompt", nil)
-			require.NoError(t, err)
-
-			env := readMockEnv(t, mock.EnvFile)
-			assert.Contains(t, env, "ANTHROPIC_BASE_URL=http://127.0.0.1:11434")
-			assert.Contains(t, env, tc.wantAuthToken)
-			if tc.wantProxyToken {
-				assert.Contains(t, env, "ROBOREV_CLAUDE_PROXY_TOKEN=sk-proxy-allowlist-test")
-			} else {
-				assert.NotContains(t, env, "ROBOREV_CLAUDE_PROXY_TOKEN=sk-proxy-allowlist-test")
-			}
-		})
-	}
 }
 
 func TestClaudeReviewRejectsProxyTokenControlChars(t *testing.T) {

@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -21,7 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/tui/splitlayout"
 
-	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/storage"
@@ -1632,61 +1630,4 @@ func TestSSEPendingRefreshStateMachine(t *testing.T) {
 		m, _ = updateModel(t, m, sseEventMsg{})
 		assert.False(m.ssePendingRefresh, "should not set flag when not loading")
 	})
-}
-
-func TestTUIRerunAvailabilityHonorsAgentEnvAllowlist(t *testing.T) { //nolint:paralleltest // mutates process env and global allowlist
-	if runtime.GOOS == "windows" {
-		t.Skip("shell script fixture")
-	}
-	dataDir := setupTuiTestEnv(t)
-	prevAllowlist := launch.EffectiveEnvAllowlist(t.Context())
-	launch.SetAgentEnvAllowlist(nil)
-	t.Cleanup(func() { launch.SetAgentEnvAllowlist(prevAllowlist) })
-
-	envDump := filepath.Join(t.TempDir(), "cursor-probe-env.txt")
-	fakeCursor := filepath.Join(t.TempDir(), "agent")
-	script := fmt.Sprintf(`#!/bin/sh
-printf 'allowed=[%%s] secret=[%%s]\n' "${ALLOWED_TUI_VAR:-}" "${EXCLUDED_TUI_SECRET:-}" > %q
-printf 'cursor-agent 1.2.3\n'
-`, envDump)
-	require.NoError(t, os.WriteFile(fakeCursor, []byte(script), 0o700))
-
-	cfgContent := fmt.Sprintf(
-		"agent_env_allowlist = [\"PATH\", \"ALLOWED_TUI_VAR\"]\ncursor_cmd = %q\n",
-		fakeCursor,
-	)
-	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "config.toml"), []byte(cfgContent), 0o600))
-	t.Setenv("ALLOWED_TUI_VAR", "allowed-ok")
-	t.Setenv("EXCLUDED_TUI_SECRET", "must-not-leak")
-
-	// Start a local HTTP server that returns 503 for /api/events so newModel's
-	// SSE goroutine shuts down promptly when stopped in t.Cleanup.
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusServiceUnavailable)
-	}))
-	t.Cleanup(ts.Close)
-
-	m := newModel(testEndpointFromURL(ts.URL))
-	t.Cleanup(func() {
-		if m.sseStop != nil {
-			close(m.sseStop)
-		}
-	})
-
-	repo := testutil.NewTestRepoWithCommit(t)
-	job := storage.ReviewJob{
-		ID:       1,
-		Agent:    "claude",
-		RepoPath: repo.Path(),
-		GitRef:   repo.HeadSHA(),
-		JobType:  storage.JobTypeReview,
-	}
-	available, err := m.availableRerunAgents(&job)
-	require.NoError(t, err)
-	assert.Contains(t, available, "cursor")
-
-	got, err := os.ReadFile(envDump)
-	require.NoError(t, err, "fake cursor version probe must have run")
-	assert.Contains(t, string(got), "allowed=[allowed-ok]")
-	assert.Contains(t, string(got), "secret=[]")
 }

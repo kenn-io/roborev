@@ -11,7 +11,6 @@ import (
 
 	"go.kenn.io/roborev/cmd/roborev/lifecycle"
 	"go.kenn.io/roborev/internal/agent"
-	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemonapi"
 	"go.kenn.io/roborev/internal/postcommit"
@@ -61,9 +60,7 @@ func loadDoctorEnv(ctx context.Context, repoPath string, d doctorDaemon) *doctor
 		postCommitLog: postcommit.LogPath(),
 	}
 	env.global, env.globalErr = config.LoadGlobalFrom(env.globalPath)
-	if env.globalErr == nil {
-		launch.SetAgentEnvAllowlist(env.global.AgentEnvAllowlist)
-	} else {
+	if env.globalErr != nil {
 		env.global = config.DefaultConfig()
 	}
 	if repoPath != "" {
