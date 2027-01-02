@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/storage"
+	"go.kenn.io/roborev/internal/storage/storagetest"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -121,6 +122,45 @@ func TestHealthReportsMissingCostSourceAndConfigChanges(t *testing.T) {
 		} else {
 			assert.Contains(t, health.Components, storage.ComponentHealth{Name: "cost", Healthy: true})
 		}
+	}
+}
+
+func TestHealthReportsReviewsWithoutPrices(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		priced, unpriced int
+		message          string
+	}{
+		{"most unpriced", 2, 4, "4 of the last 6 reviews that ended over an hour ago have no price"},
+		{"half unpriced", 3, 3, ""},
+		{"too few reviews", 1, 3, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := setupTestServer(t)
+			server.agentHealth.run = func(_ context.Context, _ *config.Config) (storage.ComponentHealth, agentAvailability) {
+				return storage.ComponentHealth{Name: "agents", Healthy: true}, agentAvailability{manual: true, automatic: true}
+			}
+			_, jobs := storagetest.SeedJobs(t, server.db, "/tmp/late-prices", tc.priced+tc.unpriced)
+			for i, job := range jobs {
+				usage := `{"total_output_tokens":42}`
+				if i < tc.priced {
+					usage = `{"has_cost":true,"cost_usd":0.25}`
+				}
+				_, err := server.db.ExecContext(t.Context(), `
+					UPDATE review_jobs
+					SET status = 'done', agent_invoked = 1, token_usage = ?, session_id = ?,
+					    started_at = datetime('now', '-3 hours'), finished_at = datetime('now', '-2 hours')
+					WHERE id = ?`, usage, fmt.Sprintf("session-%d", i), job.ID)
+				require.NoError(t, err)
+			}
+			health := decodeHealthStatus(t, executeHealthCheck(t.Context(), server, http.MethodGet))
+			i := slices.IndexFunc(health.Components, func(c storage.ComponentHealth) bool { return c.Name == "cost" })
+			require.NotEqual(t, -1, i)
+			assert.Equal(t, tc.message == "", health.Components[i].Healthy)
+			assert.Contains(t, health.Components[i].Message, tc.message)
+			assert.Equal(t, tc.message == "", health.Healthy)
+			assert.True(t, health.Ready, "late prices do not block review work")
+		})
 	}
 }
 

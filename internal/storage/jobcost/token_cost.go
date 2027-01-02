@@ -214,6 +214,68 @@ func ListDueTokenCostCandidates(
 	return candidates, nil
 }
 
+// RecentPricing counts finished reviews whose price should have arrived.
+type RecentPricing struct {
+	Reviews  int
+	Unpriced int
+}
+
+func recentPricingQuery(limit int, startedAfter, finishedBefore, pricedSince time.Time, machineID uuid.UUID) (string, []any) {
+	started := storage.SqliteNormalizedTimestampExpr("j.started_at")
+	return `
+		WITH recent AS (
+			SELECT j.agent, COALESCE(j.model, '') AS model, COALESCE(` + storage.HasCost + `, 0) AS priced
+			FROM review_jobs j
+			WHERE j.source_machine_id = ?
+			  AND ` + started + ` >= ?
+			  AND ` + storage.SqliteNormalizedTimestampExpr("j.finished_at") + ` <= ?
+			  AND j.status = 'done'
+			  AND ` + storage.CostEligible + `
+			  AND COALESCE(j.session_resumed, 0) = 0
+			  AND COALESCE(j.session_id, '') != ''
+			  AND ` + uniqueStartedSessionPredicate + `
+			ORDER BY ` + started + ` DESC
+			LIMIT ?
+		), totals AS (
+			SELECT agent, model, COUNT(*) AS reviews, SUM(priced) AS priced
+			FROM recent
+			GROUP BY agent, model
+		)
+		SELECT COALESCE(SUM(t.reviews), 0), COALESCE(SUM(t.reviews - t.priced), 0)
+		FROM totals t
+		WHERE t.priced > 0 OR EXISTS (
+			SELECT 1
+			FROM review_jobs j
+			WHERE j.source_machine_id = ?
+			  AND ` + started + ` >= ?
+			  AND j.agent = t.agent
+			  AND COALESCE(j.model, '') = t.model
+			  AND ` + storage.HasCost + `
+		)`, []any{
+		machineID, storage.FormatSQLiteTimestamp(startedAfter), storage.FormatSQLiteTimestamp(finishedBefore), limit,
+		machineID, storage.FormatSQLiteTimestamp(pricedSince),
+	}
+}
+
+// GetRecentPricing looks at up to limit of this machine's latest reviews that
+// started after startedAfter and finished by finishedBefore. It leaves out an
+// agent and model with no priced job since pricedSince, because the usage
+// source may have no price for them at all.
+func GetRecentPricing(
+	ctx context.Context, db *storage.DB, limit int, startedAfter, finishedBefore, pricedSince time.Time,
+) (RecentPricing, error) {
+	machineID, err := db.GetMachineID()
+	if err != nil {
+		return RecentPricing{}, fmt.Errorf("get machine ID: %w", err)
+	}
+	query, args := recentPricingQuery(limit, startedAfter, finishedBefore, pricedSince, machineID)
+	var pricing RecentPricing
+	if err := db.QueryRowContext(ctx, query, args...).Scan(&pricing.Reviews, &pricing.Unpriced); err != nil {
+		return RecentPricing{}, fmt.Errorf("count recent unpriced reviews: %w", err)
+	}
+	return pricing, nil
+}
+
 // SaveTokenCostLookup records the periodic reconciler's state for a job
 // attempt, replacing any earlier state for the job.
 func SaveTokenCostLookup(ctx context.Context, db *storage.DB, lookup TokenCostLookup) error {

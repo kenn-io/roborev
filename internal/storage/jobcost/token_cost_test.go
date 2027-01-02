@@ -3,6 +3,7 @@ package jobcost
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 	"uuid"
@@ -37,6 +38,64 @@ func TestTokenCostCandidateQueriesSeekStartedAtIndex(t *testing.T) {
 			assert.Contains(t, plan, "SEARCH j USING INDEX idx_review_jobs_source_started (source_machine_id=? AND <expr>>?)")
 		})
 	}
+}
+
+func TestRecentPricing(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const priced, unpriced = `{"has_cost":true,"cost_usd":0.25}`, `{"total_output_tokens":42}`
+	type review struct {
+		model, usage string
+		ended        time.Duration // Before now.
+		status       storage.JobStatus
+	}
+	for _, tc := range []struct {
+		name    string
+		reviews []review
+		want    RecentPricing
+	}{
+		{"counts priced and unpriced", []review{{"a", priced, 2 * time.Hour, "done"}, {"a", unpriced, 2 * time.Hour, "done"}}, RecentPricing{2, 1}},
+		{"waits for late prices", []review{{"a", priced, 2 * time.Hour, "done"}, {"a", unpriced, time.Minute, "done"}}, RecentPricing{1, 0}},
+		{"remembers a model priced days ago", []review{{"a", priced, 72 * time.Hour, "done"}, {"a", unpriced, 2 * time.Hour, "done"}}, RecentPricing{1, 1}},
+		{"ignores a model never priced", []review{{"a", priced, 2 * time.Hour, "done"}, {"b", unpriced, 2 * time.Hour, "done"}}, RecentPricing{1, 0}},
+		{"ignores canceled reviews", []review{{"a", priced, 2 * time.Hour, "done"}, {"a", unpriced, 2 * time.Hour, "canceled"}}, RecentPricing{1, 0}},
+		{"keeps the latest within the limit", []review{
+			{"a", priced, 5 * time.Hour, "done"},
+			{"a", unpriced, 4 * time.Hour, "done"},
+			{"a", unpriced, 3 * time.Hour, "done"},
+			{"a", unpriced, 2 * time.Hour, "done"},
+		}, RecentPricing{3, 3}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := testutil.OpenTestDB(t)
+			_, jobs := storagetest.SeedJobs(t, db, "/tmp/recent-pricing", len(tc.reviews))
+			for i, r := range tc.reviews {
+				ended := now.Add(-r.ended)
+				_, err := db.ExecContext(t.Context(), `
+					UPDATE review_jobs
+					SET status = ?, model = ?, token_usage = ?, started_at = ?, finished_at = ?,
+					    session_id = ?, agent_invoked = 1
+					WHERE id = ?`,
+					r.status, r.model, r.usage, storage.FormatSQLiteTimestamp(ended.Add(-time.Minute)),
+					storage.FormatSQLiteTimestamp(ended), fmt.Sprintf("session-%d", i), jobs[i].ID)
+				require.NoError(t, err)
+			}
+			got, err := GetRecentPricing(t.Context(), db, 3, now.Add(-24*time.Hour), now.Add(-time.Hour), now.Add(-7*24*time.Hour))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestRecentPricingSeeksStartedAtIndex(t *testing.T) {
+	t.Parallel()
+	db := testutil.OpenTestDB(t)
+	machineID, err := db.GetMachineID()
+	require.NoError(t, err)
+	now := time.Now()
+	query, args := recentPricingQuery(100, now, now, now, machineID)
+	plan := storagetest.QueryPlan(t, db, query, args...)
+	assert.Equal(t, 2, strings.Count(plan, "SEARCH j USING INDEX idx_review_jobs_source_started (source_machine_id=? AND <expr>>?)"), plan)
 }
 
 func TestMigrationMakesLegacyLocalJobEligibleForTokenReconciliation(t *testing.T) {
