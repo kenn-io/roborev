@@ -55,7 +55,15 @@ func Install(opts Options) (Result, error) {
 		if opts.DryRun {
 			install = agentmcp.PlanInstall
 		}
-		result, err := install(agentmcp.Agent(opts.Agent), agentmcp.InstallOptions{ConfigPath: name, Name: "roborev", Server: Server(opts)})
+		abs, err := filepath.Abs(name)
+		if err != nil {
+			return Result{}, err
+		}
+		result, err := install(agentmcp.Agent(opts.Agent), agentmcp.InstallOptions{
+			ConfigPath: name, Name: "roborev", Server: Server(opts),
+			// User configs can link to dotfiles outside the agent directory.
+			WorkspaceDir: filepath.VolumeName(abs) + string(filepath.Separator),
+		})
 		if errors.Is(err, agentmcp.ErrForeignServer) {
 			if result.Foreign != nil && result.Foreign.ManagedBy != "" {
 				return Result{}, fmt.Errorf("%s: %w", name, managedServerError(result.Foreign.ManagedBy))

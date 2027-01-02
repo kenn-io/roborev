@@ -210,6 +210,43 @@ func TestInstallWhitespaceOnlyConfig(t *testing.T) {
 	assert.Contains(t, doc["mcpServers"], "roborev")
 }
 
+func TestInstallFollowsSymlinkOutsideConfigDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires privileges on Windows")
+	}
+	for _, agent := range []skills.Agent{skills.AgentClaude, skills.AgentCodex} {
+		t.Run(string(agent), func(t *testing.T) {
+			assert := assert.New(t)
+			opts := Options{Agent: agent, ConfigDir: t.TempDir(), DryRun: true}
+			if agent == skills.AgentClaude {
+				opts.ConfigPath = filepath.Join(opts.ConfigDir, "custom.json")
+			}
+			path, err := ConfigPath(opts)
+			require.NoError(t, err)
+			target := filepath.Join(t.TempDir(), filepath.Base(path))
+			require.NoError(t, os.WriteFile(target, nil, 0o600))
+			require.NoError(t, os.Symlink(target, path))
+
+			plan, err := Install(opts)
+			require.NoError(t, err)
+			assert.Contains(string(plan.Data), "roborev")
+			data, err := os.ReadFile(target)
+			require.NoError(t, err)
+			assert.Empty(data)
+
+			opts.DryRun = false
+			_, err = Install(opts)
+			require.NoError(t, err)
+			link, err := os.Readlink(path)
+			require.NoError(t, err)
+			assert.Equal(target, link)
+			data, err = os.ReadFile(target)
+			require.NoError(t, err)
+			assert.Equal(plan.Data, data)
+		})
+	}
+}
+
 func TestInstallPreservesConfigSymlinkAndMode(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlink creation requires privileges on Windows")
