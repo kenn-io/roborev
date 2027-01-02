@@ -33,6 +33,9 @@ func snapshotACPExecutionConfig(
 		if !ok {
 			return nil, fmt.Errorf("ACP agent %q is not configured", canonicalName)
 		}
+		if err := config.ValidateModelSpec("acp."+configName, acpCfg.Model); err != nil {
+			return nil, err
+		}
 		if snapshot == nil {
 			snapshot = make(config.ACPAgentConfigs)
 		}

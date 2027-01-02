@@ -588,3 +588,147 @@ func TestAutoDesignAndClassifyStorageRejectsInvalidModels(t *testing.T) {
 	assert.Equal(t, storage.JobStatusRunning, stored.Status)
 	assert.Empty(t, stored.Model)
 }
+
+func TestStorageAndEnqueueRejectACPDefaultModelAndUnusedExperimentCredentials(t *testing.T) {
+	t.Run("enqueue rejects ACP default model credentials", func(t *testing.T) {
+		assert := assert.New(t)
+		server, db, _ := newTestServer(t)
+		repo := testutil.NewGitRepo(t)
+		sha := repo.CommitFile("main.go", "package main\n", "init")
+		fakeACP := filepath.Join(t.TempDir(), "fake-acp")
+		require.NoError(t, os.WriteFile(fakeACP, []byte("#!/bin/sh\nexit 0\n"), 0o700))
+		server.configWatcher.Config().ACP = config.ACPAgentConfigs{
+			"custom": {
+				Command: fakeACP,
+				Model:   "sonnet@https://user:acpdefaultpw@proxy.example",
+			},
+		}
+
+		payload, err := json.Marshal(daemonapi.EnqueueRequest{
+			RepoPath: repo.Path(),
+			GitRef:   sha,
+			Agent:    "acp.custom",
+		})
+		require.NoError(t, err)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/enqueue", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		server.httpServer.Handler.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Contains(rec.Body.String(), "must not embed credentials")
+		assert.NotContains(rec.Body.String(), "acpdefaultpw")
+
+		jobs, err := listing.ListJobs(db, "", "", 0, 0)
+		require.NoError(t, err)
+		assert.Empty(jobs)
+	})
+
+	t.Run("storage rejects ACP default model inside PanelMemberConfigJSON", func(t *testing.T) {
+		assert := assert.New(t)
+		_, db, dir := newTestServer(t)
+		repo, err := db.GetOrCreateRepo(dir)
+		require.NoError(t, err)
+
+		for _, snapshot := range []string{
+			`{"acp":{"custom":{"Command":"acp-agent","Model":"sonnet@https://user:acpsnappw1@proxy.example"}}}`,
+			`{"acp":{"custom":{"command":"acp-agent","model":"https://user:acpsnappw2@proxy.example"}}}`,
+		} {
+			_, err := db.EnqueueJob(storage.EnqueueOpts{
+				RepoID:                repo.ID,
+				GitRef:                "deadbeef",
+				Agent:                 "acp.custom",
+				Model:                 "safe-override",
+				JobType:               storage.JobTypeSynthesis,
+				PanelMemberConfigJSON: snapshot,
+			})
+			require.ErrorIs(t, err, config.ErrInvalidModelSpec)
+			assert.NotContains(err.Error(), "acpsnappw")
+		}
+
+		jobs, err := listing.ListJobs(db, "", "", 0, 0)
+		require.NoError(t, err)
+		assert.Empty(jobs)
+	})
+
+	t.Run("enqueue and storage reject unused experiment option credentials before saving", func(t *testing.T) {
+		assert := assert.New(t)
+		server, db, _ := newTestServer(t)
+		repo := testutil.NewGitRepo(t)
+		sha := repo.CommitFile("main.go", "package main\n", "init")
+		enabled := true
+		zeroRatio := 0.0
+		server.configWatcher.Config().Experiments = map[string]config.ExperimentDefinition{
+			"unused-opt-v1": {
+				Enabled:   &enabled,
+				Ratio:     &zeroRatio,
+				Workflows: []config.ExperimentWorkflow{config.ExperimentWorkflowReview},
+				Config: map[string]any{
+					"security_model": "sonnet@https://user:unusedexppw@proxy.example",
+				},
+			},
+		}
+
+		payload, err := json.Marshal(daemonapi.EnqueueRequest{
+			RepoPath: repo.Path(),
+			GitRef:   sha,
+			Branch:   "feature",
+			Agent:    "test",
+		})
+		require.NoError(t, err)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/enqueue", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		server.httpServer.Handler.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Contains(rec.Body.String(), "must not embed credentials")
+		assert.NotContains(rec.Body.String(), "unusedexppw")
+
+		// Direct storage call must also reject and roll back before saving job or experiment rows.
+		storedRepo, err := db.GetOrCreateRepo(repo.Path())
+		require.NoError(t, err)
+		_, err = db.EnqueueJob(storage.EnqueueOpts{
+			RepoID: storedRepo.ID,
+			GitRef: sha,
+			Agent:  "test",
+			Experiment: &storage.ExperimentAssignmentInput{
+				ExperimentID:        "direct-unused-v1",
+				DefinitionHash:      "def-hash",
+				DefinitionJSON:      `{"ratio":0,"workflows":["review"],"config":{"design_model":"sonnet@https://user:directexppw@proxy.example"}}`,
+				Arm:                 "default",
+				SubjectHash:         "subj-hash",
+				EffectiveConfigHash: "eff-hash",
+				EffectiveConfigJSON: `{"Agent":"test"}`,
+			},
+		})
+		require.ErrorIs(t, err, config.ErrInvalidModelSpec)
+		assert.NotContains(err.Error(), "directexppw")
+
+		_, err = db.EnqueueJob(storage.EnqueueOpts{
+			RepoID: storedRepo.ID,
+			GitRef: sha,
+			Agent:  "test",
+			Experiment: &storage.ExperimentAssignmentInput{
+				ExperimentID:        "direct-eff-acp-v1",
+				DefinitionHash:      "def-hash",
+				DefinitionJSON:      `{"ratio":1,"workflows":["review"],"config":{}}`,
+				Arm:                 "experiment",
+				SubjectHash:         "subj-hash",
+				EffectiveConfigHash: "eff-hash",
+				EffectiveConfigJSON: `{"Agent":"acp.custom","Model":"safe","PanelMemberConfigJSON":"{\"acp\":{\"custom\":{\"Model\":\"sonnet@https://user:effacppw@proxy.example\"}}}"}`,
+			},
+		})
+		require.ErrorIs(t, err, config.ErrInvalidModelSpec)
+		assert.NotContains(err.Error(), "effacppw")
+
+		jobs, err := listing.ListJobs(db, "", "", 0, 0)
+		require.NoError(t, err)
+		assert.Empty(jobs)
+		var defCount, assignCount int
+		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM experiment_definitions`).Scan(&defCount))
+		require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM experiment_assignments`).Scan(&assignCount))
+		assert.Zero(defCount)
+		assert.Zero(assignCount)
+	})
+}

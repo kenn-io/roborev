@@ -189,3 +189,101 @@ func TestValidateModelSpecCaseInsensitiveSchemes(t *testing.T) {
 	require.NoError(t, ValidateModelSpec("claude-code", "sonnet@HTTPS://proxy.example:8443"))
 	require.NoError(t, ValidateModelSpec("claude-code", "sonnet@HTTP://127.0.0.1:8080"))
 }
+
+func TestExperimentRejectsProxyCredentialsInUnusedOptions(t *testing.T) {
+	enabled := true
+	zeroRatio := 0.0
+	fullRatio := 1.0
+
+	cases := []struct {
+		name   string
+		ratio  float64
+		config map[string]any
+	}{
+		{
+			name:   "unused workflow model on default arm",
+			ratio:  zeroRatio,
+			config: map[string]any{"security_model": "sonnet@https://user:unusedexp1@proxy.example"},
+		},
+		{
+			name:   "unused reasoning tier model",
+			ratio:  fullRatio,
+			config: map[string]any{"review_model_high": "sonnet@http://user:unusedexp2@127.0.0.1:8080"},
+		},
+		{
+			name:  "unused panel subagent model",
+			ratio: zeroRatio,
+			config: map[string]any{
+				"review": map[string]any{
+					"subagents": map[string]any{
+						"other": map[string]any{
+							"agent": "test",
+							"model": "sonnet@https://user:unusedexp3@proxy.example",
+						},
+					},
+				},
+			},
+		},
+		{
+			name:  "unused panel synthesis model",
+			ratio: zeroRatio,
+			config: map[string]any{
+				"review": map[string]any{
+					"panels": map[string]any{
+						"other": map[string]any{
+							"members":         []string{"default"},
+							"synthesis_agent": "test",
+							"synthesis_model": "sonnet@https://user:unusedexp4@proxy.example",
+						},
+					},
+				},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			global := &Config{Experiments: map[string]ExperimentDefinition{
+				"exp-cred-v1": {
+					Enabled:   &enabled,
+					Ratio:     &tc.ratio,
+					Workflows: []ExperimentWorkflow{ExperimentWorkflowReview},
+					Config:    tc.config,
+				},
+			}}
+			_, err := SelectReviewExperiment(ExperimentSelectionInput{
+				Workflow: ExperimentWorkflowReview,
+				Subject:  ExperimentSubject{Repository: "acme/repo", Branch: "main"},
+				Global:   global,
+			})
+			require.ErrorIs(t, err, ErrInvalidModelSpec)
+			assert.NotContains(t, err.Error(), "unusedexp")
+
+			err = ValidateExperimentConfigs(global, nil, nil, nil)
+			require.ErrorIs(t, err, ErrInvalidModelSpec)
+			assert.NotContains(t, err.Error(), "unusedexp")
+		})
+	}
+
+	// Verify TOML-decoded []map[string]any tables are walked too.
+	tomlArrayOfTables := map[string]any{
+		"entries": []map[string]any{
+			{"agent": "test", "model": "sonnet@https://user:unusedexp5@proxy.example"},
+		},
+	}
+	err := ValidateConfigMapModelSpecs(tomlArrayOfTables)
+	require.ErrorIs(t, err, ErrInvalidModelSpec)
+	assert.NotContains(t, err.Error(), "unusedexp")
+
+	// Non-model fields containing URLs must not be rejected.
+	safe := map[string]any{
+		"review": map[string]any{
+			"panels": map[string]any{
+				"p": map[string]any{
+					"synthesis_instructions": "Follow https://example.com/review-guide",
+				},
+			},
+		},
+	}
+	require.NoError(t, ValidateConfigMapModelSpecs(safe))
+}

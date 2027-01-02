@@ -3,7 +3,9 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -124,4 +126,86 @@ func ValidateProxyURL(raw string) error {
 		return fmt.Errorf("%w: proxy URL %q uses http:// with a non-loopback host; use https:// or a loopback address", ErrInvalidModelSpec, safe)
 	}
 	return nil
+}
+
+// ValidateConfigMapModelSpecs recursively validates every model-bearing string
+// field in a decoded config or experiment map so malformed or credential-bearing
+// proxy URLs in unused options cannot be saved.
+func ValidateConfigMapModelSpecs(m map[string]any) error {
+	return validateModelSpecsInMap(m)
+}
+
+func validateModelSpecsInMap(m map[string]any) error {
+	if len(m) == 0 {
+		return nil
+	}
+	for _, key := range slices.Sorted(maps.Keys(m)) {
+		val := m[key]
+		if strVal, ok := val.(string); ok {
+			if isModelConfigKey(key) {
+				if err := ValidateModelSpec(siblingAgentForModelKey(m, key), strVal); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if err := validateModelSpecsInValue(val); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateModelSpecsInValue(val any) error {
+	switch typed := val.(type) {
+	case map[string]any:
+		return validateModelSpecsInMap(typed)
+	case []map[string]any:
+		for _, item := range typed {
+			if err := validateModelSpecsInMap(item); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for _, item := range typed {
+			if err := validateModelSpecsInValue(item); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func isModelConfigKey(key string) bool {
+	trimmed := strings.TrimSpace(key)
+	lower := strings.ToLower(trimmed)
+	if lower == "model" || strings.HasSuffix(lower, "_model") || strings.Contains(lower, "_model_") {
+		return true
+	}
+	return strings.HasSuffix(trimmed, "Model")
+}
+
+func siblingAgentForModelKey(m map[string]any, key string) string {
+	var candidates []string
+	switch key {
+	case "model":
+		candidates = []string{"agent"}
+	case "Model":
+		candidates = []string{"Agent", "agent"}
+	case "backup_model":
+		candidates = []string{"backup_agent"}
+	case "BackupModel":
+		candidates = []string{"BackupAgent", "backup_agent"}
+	default:
+		lower := strings.ToLower(key)
+		if replaced := strings.Replace(lower, "_model", "_agent", 1); replaced != lower {
+			candidates = []string{replaced}
+		}
+	}
+	for _, candidate := range candidates {
+		if agentName, ok := m[candidate].(string); ok && strings.TrimSpace(agentName) != "" {
+			return agentName
+		}
+	}
+	return ""
 }
