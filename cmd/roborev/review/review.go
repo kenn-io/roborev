@@ -534,6 +534,7 @@ func runLocalReview(cmd *cobra.Command, repoPath string, gitRef, diffContent str
 	ctx := cmd.Context()
 	dirty := diffContent != "" || len(dirtyFiles) > 0
 	if !dirty {
+		ctx = config.RememberDefaultBranchConfigs(ctx)
 		frozen, err := git.FreezeRef(ctx, repoPath, gitRef)
 		if err != nil {
 			return fmt.Errorf("resolve %s: %w", gitRef, err)
@@ -566,8 +567,14 @@ func runLocalReview(cmd *cobra.Command, repoPath string, gitRef, diffContent str
 		return cli.InvalidValue(fmt.Errorf("invalid reasoning: %w", err))
 	}
 
-	// Resolve review min-severity
-	resolvedMinSev, err := config.ResolveReviewMinSeverity(minSeverity, repoPath, cfg)
+	// Resolve review min-severity (trusted default branch for committed changes,
+	// checkout config for uncommitted changes).
+	var resolvedMinSev string
+	if dirty {
+		resolvedMinSev, err = config.ResolveReviewMinSeverity(minSeverity, repoPath, cfg)
+	} else {
+		resolvedMinSev, err = config.ResolveTrustedReviewMinSeverity(ctx, minSeverity, repoPath, cfg)
+	}
 	if err != nil {
 		return cli.InvalidValue(fmt.Errorf("invalid min-severity: %w", err))
 	}

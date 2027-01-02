@@ -3324,9 +3324,15 @@ func (s *Server) humaEnqueue(
 		}
 		experiment = selection.Assignment
 		if experiment != nil {
-			descriptor.MinSeverity, selectErr = config.ResolveReviewMinSeverityFromConfig(
-				normalizedMinSev, repoCfg, cfg,
-			)
+			if descriptor.GitRef == "dirty" || descriptor.DiffContent != "" || len(descriptor.DirtyFiles) > 0 {
+				descriptor.MinSeverity, selectErr = config.ResolveReviewMinSeverityFromConfig(
+					normalizedMinSev, repoCfg, cfg,
+				)
+			} else {
+				descriptor.MinSeverity, selectErr = config.ResolveTrustedReviewMinSeverityFromConfig(
+					ctx, normalizedMinSev, repoCfg, resolutionPath, cfg,
+				)
+			}
 			if selectErr != nil {
 				return errorJSON(http.StatusBadRequest, fmt.Sprintf("resolve review severity: %v", selectErr)), nil
 			}

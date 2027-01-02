@@ -3,6 +3,7 @@
 package config
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"regexp"
@@ -411,6 +412,67 @@ func ResolveReviewMinSeverity(explicit string, repoPath string, globalCfg *Confi
 		return "", err
 	}
 	return ResolveReviewMinSeverityFromConfig(explicit, repoCfg, globalCfg)
+}
+
+// ResolveTrustedReviewMinSeverity determines minimum severity for committed
+// reviews from the trusted default branch's .roborev.toml, matching how review
+// guidelines and exclude_patterns ignore tracked branch overrides. When the
+// default branch has no .roborev.toml, only an untracked local .roborev.toml
+// may supply the setting; full filesystem fallback runs only when no default
+// branch exists.
+// Priority: explicit > trusted per-repo config > global config > "" (no filter)
+func ResolveTrustedReviewMinSeverity(
+	ctx context.Context, explicit string, repoPath string, globalCfg *Config,
+) (string, error) {
+	if strings.TrimSpace(explicit) != "" {
+		return NormalizeMinSeverity(explicit)
+	}
+	repoCfg, err := loadTrustedRepoConfig(ctx, repoPath)
+	if err != nil {
+		return "", err
+	}
+	return ResolveReviewMinSeverityFromConfig(explicit, repoCfg, globalCfg)
+}
+
+// ResolveTrustedReviewMinSeverityFromConfig resolves review severity for
+// committed changes when an experiment overlay may be present on repoCfg.
+// Priority: explicit > experiment overlay > trusted default branch > global > "".
+func ResolveTrustedReviewMinSeverityFromConfig(
+	ctx context.Context, explicit string, repoCfg *RepoConfig, repoPath string, globalCfg *Config,
+) (string, error) {
+	if strings.TrimSpace(explicit) != "" {
+		return NormalizeMinSeverity(explicit)
+	}
+	if value, ok := experimentOverlayString(repoCfg, "review_min_severity"); ok {
+		if value == "" {
+			return "", nil
+		}
+		return NormalizeMinSeverity(value)
+	}
+	return ResolveTrustedReviewMinSeverity(ctx, "", repoPath, globalCfg)
+}
+
+func loadTrustedRepoConfig(ctx context.Context, repoPath string) (*RepoConfig, error) {
+	onDefault := LoadDefaultBranchConfig(ctx, repoPath)
+	if err := ctx.Err(); err != nil && onDefault.Ref == "" {
+		return nil, err
+	}
+	if onDefault.Ref != "" {
+		if onDefault.Err != nil {
+			if (IsConfigParseError(onDefault.Err) && !IsConfigValidationError(onDefault.Err)) || IsExperimentConfigError(onDefault.Err) {
+				// Match guidelines and exclude_patterns: a broken default-branch
+				// .roborev.toml suppresses repo config and falls back to global
+				// config rather than reading the checkout or failing reviews.
+				return nil, nil
+			}
+			return nil, onDefault.Err
+		}
+		if onDefault.Config != nil {
+			return onDefault.Config, nil
+		}
+		return LoadUntrackedRepoConfig(ctx, repoPath)
+	}
+	return LoadRepoConfig(repoPath)
 }
 
 // ResolveReviewMinSeverityFromConfig resolves review severity from an
