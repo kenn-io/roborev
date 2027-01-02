@@ -124,43 +124,6 @@ func TestRenderDirtyPromptUsesNestedSections(t *testing.T) {
 	assert.Contains(body, "### Diff")
 }
 
-func TestRenderAddressPromptUsesNestedSections(t *testing.T) {
-	view := AddressTemplateContext{
-		ProjectGuidelines: &MarkdownSection{
-			Heading: "## Project Guidelines",
-			Body:    "Keep it simple.",
-		},
-		ToolAttempts:   []AddressAttemptTemplateContext{{Responder: "roborev-fix", Response: "Tried a narrow fix", When: "2026-04-04 12:00"}},
-		UserComments:   []AddressAttemptTemplateContext{{Responder: "alice", Response: "This is a false positive", When: "2026-04-04 13:00"}},
-		SeverityFilter: "Only address medium and higher findings.\n\n",
-		ReviewFindings: "- medium: do the thing",
-		OriginalDiff:   "diff --git a/a b/a\n+line\n",
-		JobID:          42,
-	}
-
-	body, err := renderAddressPromptContext(TemplateContext{Address: &view})
-	require.NoError(t, err)
-
-	assert := assert.New(t)
-	assert.Contains(body, "## Project Guidelines")
-	assert.Contains(body, "## Previous Addressing Attempts")
-	assert.Contains(body, "roborev-fix")
-	assert.Contains(body, "## User Comments")
-	assert.Contains(body, "alice")
-	assert.Contains(body, "false positive")
-	assert.Contains(body, "## Review Findings to Address (Job 42)")
-	assert.Contains(body, "## Original Commit Diff (for context)")
-}
-
-func TestRenderAddressPromptOmitsOptionalSectionsWhenEmpty(t *testing.T) {
-	body, err := renderAddressPromptContext(TemplateContext{
-		Address: &AddressTemplateContext{ReviewFindings: "finding", JobID: 1},
-	})
-	require.NoError(t, err)
-	assert.NotContains(t, body, "## Previous Addressing Attempts")
-	assert.NotContains(t, body, "## Original Commit Diff")
-}
-
 func TestRenderSystemPromptUsesTemplateData(t *testing.T) {
 	body, err := renderSystemPrompt("default_review.md.gotmpl", SystemTemplateContext{
 		NoSkillsInstruction: noSkillsInstruction,

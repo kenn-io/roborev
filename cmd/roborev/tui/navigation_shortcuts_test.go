@@ -40,10 +40,6 @@ func TestEmacsNavigation(t *testing.T) {
 			m.releaseNotesScroll = 1
 		}, func(m model) int { return m.releaseNotesScroll }},
 		{"log", viewLog, func(m *model) { m.logScroll, m.logFollow = 1, true }, func(m model) int { return m.logScroll }},
-		{"patch", viewPatch, func(m *model) { m.patchScroll = 1 }, func(m model) int { return m.patchScroll }},
-		{"tasks", viewTasks, func(m *model) {
-			m.fixJobs, m.fixSelectedIdx = navigationJobs(3), 1
-		}, func(m model) int { return m.fixSelectedIdx }},
 		{"columns", viewColumnOptions, func(m *model) {
 			m.colOptionsList = []columnOption{{id: 0}, {id: 1}, {id: 2}}
 			m.colOptionsIdx = 1
@@ -81,12 +77,12 @@ func TestEmacsNavigation(t *testing.T) {
 
 func TestVimNavigationPagesAndEnds(t *testing.T) {
 	t.Parallel()
-	for _, view := range []viewKind{viewReview, viewKindPrompt, viewCommitMsg, viewHelp, viewLog, viewPatch, viewReleaseNotes} {
+	for _, view := range []viewKind{viewReview, viewKindPrompt, viewCommitMsg, viewHelp, viewLog, viewReleaseNotes} {
 		t.Run(view.String(), func(t *testing.T) {
 			m := initTestModel(withCurrentView(view), withDimensions(200, 20))
 			content := strings.Repeat("line\n", 100)
 			m.currentReview = &storage.Review{Output: content, Prompt: content}
-			m.commitMsgContent, m.patchText = content, content
+			m.commitMsgContent = content
 			m.fullLog.lines = make([]logLine, 100)
 			m.releaseNotes = []storage.ReleaseNote{{Name: "Release", Body: content}}
 			m.mdCache = nil // navigation must also work before a cached render
@@ -102,8 +98,6 @@ func TestVimNavigationPagesAndEnds(t *testing.T) {
 					return m.helpScroll
 				case viewLog:
 					return m.logScroll
-				case viewPatch:
-					return m.patchScroll
 				default:
 					return m.releaseNotesScroll
 				}
@@ -147,40 +141,27 @@ func TestVimNavigationPagesAndEnds(t *testing.T) {
 	}
 }
 
-func TestVimNavigationQueueAndTasks(t *testing.T) {
+func TestVimNavigationQueue(t *testing.T) {
 	t.Parallel()
-	for _, view := range []viewKind{viewQueue, viewTasks} {
-		t.Run(view.String(), func(t *testing.T) {
-			m := initTestModel(withCurrentView(view), withDimensions(200, 10))
-			m.jobs, m.fixJobs = navigationJobs(40), navigationJobs(40)
-			m.selectedIdx, m.selectedJobID = 0, 1
-			index := func(m model) int {
-				if view == viewTasks {
-					return m.fixSelectedIdx
-				}
-				return m.selectedIdx
-			}
-			page := 9 // compact queue reserves one title row
-			if view == viewTasks {
-				page = 2 // six chrome rows and two footer rows
-			}
-			m, _ = pressKey(m, 'd')
-			assert.Equal(t, page, index(m))
-			m, _ = pressKey(m, 'u')
-			assert.Zero(t, index(m))
-			m, _ = pressKey(m, 'G')
-			assert.Equal(t, 39, index(m))
-			m, _ = pressKey(m, 'd')
-			assert.Equal(t, 39, index(m))
-			m, _ = pressSpecial(m, tea.KeyPgUp)
-			assert.Equal(t, 39-page, index(m))
-			m, _ = pressSpecial(m, tea.KeyEnd)
-			assert.Equal(t, 39, index(m))
-			m, _ = pressKey(m, 'g')
-			m, _ = pressKey(m, 'g')
-			assert.Zero(t, index(m))
-		})
-	}
+	m := initTestModel(withCurrentView(viewQueue), withDimensions(200, 10))
+	m.jobs = navigationJobs(40)
+	m.selectedIdx, m.selectedJobID = 0, 1
+	page := 9 // compact queue reserves one title row
+	m, _ = pressKey(m, 'd')
+	assert.Equal(t, page, m.selectedIdx)
+	m, _ = pressKey(m, 'u')
+	assert.Zero(t, m.selectedIdx)
+	m, _ = pressKey(m, 'G')
+	assert.Equal(t, 39, m.selectedIdx)
+	m, _ = pressKey(m, 'd')
+	assert.Equal(t, 39, m.selectedIdx)
+	m, _ = pressSpecial(m, tea.KeyPgUp)
+	assert.Equal(t, 39-page, m.selectedIdx)
+	m, _ = pressSpecial(m, tea.KeyEnd)
+	assert.Equal(t, 39, m.selectedIdx)
+	m, _ = pressKey(m, 'g')
+	m, _ = pressKey(m, 'g')
+	assert.Zero(t, m.selectedIdx)
 }
 
 func TestReleaseNotesUppercaseShortcut(t *testing.T) {
@@ -198,12 +179,10 @@ func TestReleaseNotesUppercaseShortcut(t *testing.T) {
 
 func TestVimNavigationPreservesTextInputs(t *testing.T) {
 	t.Parallel()
-	for _, view := range []viewKind{viewKindComment, viewFilter, viewPatch, viewReview} {
+	for _, view := range []viewKind{viewKindComment, viewFilter} {
 		t.Run(view.String(), func(t *testing.T) {
 			m := initTestModel(withCurrentView(view))
 			m.currentReview = &storage.Review{Output: "review"}
-			m.savePatchInputActive = true
-			m.reviewFixPanelOpen, m.reviewFixPanelFocused = true, true
 			for _, key := range "udggG" {
 				m, _ = pressKey(m, key)
 			}
@@ -213,10 +192,6 @@ func TestVimNavigationPreservesTextInputs(t *testing.T) {
 				text = m.commentText
 			case viewFilter:
 				text = m.filterSearch
-			case viewPatch:
-				text = m.savePatchInput
-			case viewReview:
-				text = m.fixPromptText
 			}
 			assert.Equal(t, "udggG", text)
 			assert.Equal(t, view, m.currentView)
@@ -226,15 +201,15 @@ func TestVimNavigationPreservesTextInputs(t *testing.T) {
 
 func TestVimNavigationEmptyViews(t *testing.T) {
 	t.Parallel()
-	for _, view := range []viewKind{viewQueue, viewTasks, viewReview, viewKindPrompt, viewCommitMsg, viewLog, viewPatch, viewReleaseNotes} {
+	for _, view := range []viewKind{viewQueue, viewReview, viewKindPrompt, viewCommitMsg, viewLog, viewReleaseNotes} {
 		t.Run(view.String(), func(t *testing.T) {
 			m := initTestModel(withCurrentView(view), withDimensions(80, 10))
 			m.mdCache = nil
 			for _, key := range "dugG" {
 				m, _ = pressKey(m, key)
-				assert.Equal(t, []int{0, 0, 0, 0, 0, 0, 0, 0}, []int{
-					m.selectedIdx, m.fixSelectedIdx, m.reviewScroll, m.promptScroll,
-					m.commitMsgScroll, m.logScroll, m.patchScroll, m.releaseNotesScroll,
+				assert.Equal(t, []int{0, 0, 0, 0, 0, 0}, []int{
+					m.selectedIdx, m.reviewScroll, m.promptScroll,
+					m.commitMsgScroll, m.logScroll, m.releaseNotesScroll,
 				}, "key %q must leave empty views at the top", key)
 			}
 		})
@@ -295,9 +270,8 @@ func TestVimNavigationSplitReviewPageAndBottom(t *testing.T) {
 	review.Output = strings.Repeat("line\n\n", 100) + "LASTLINE"
 	m := splitModel(withReview(review), withDimensions(200, 40))
 	m.currentView, m.focus = viewReview, focusDetail
-	m.reviewFixPanelOpen = true // unfocused panel reduces the visible body
 	m, _ = pressKey(m, 'd')
-	assert.Equal(t, 25, m.reviewScroll, "pane body excludes borders, chrome, header and fix panel")
+	assert.Equal(t, 30, m.reviewScroll, "pane body excludes borders, chrome and header")
 	m, _ = pressKey(m, 'G')
 	assert.Contains(t, m.viewContent(), "LASTLINE")
 	m, _ = pressKey(m, 'g')

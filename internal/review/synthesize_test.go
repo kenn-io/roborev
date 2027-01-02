@@ -6,7 +6,10 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -540,7 +543,7 @@ func TestSynthesize_PassesGlobalConfigToResolver(t *testing.T) {
 	var seenAgent string
 	var seenCfg *config.Config
 	cap := &mockAgent{name: "capture", output: validSynthesisJSON}
-	getAvailableWithConfig = func(repoPath string, agentName string, cfg *config.Config, backups ...string) (agent.Agent, error) {
+	getAvailableWithConfig = func(_ *config.RepoConfig, agentName string, cfg *config.Config, backups ...string) (agent.Agent, error) {
 		seenAgent = agentName
 		seenCfg = cfg
 		return cap, nil
@@ -751,4 +754,43 @@ func TestSynthesizeBackup(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, got.GitHubComment, "Synthesis unavailable")
 	assert.Contains(t, got.Output, "Finding A")
+}
+
+func TestSynthesizeIgnoresUntrustedCheckoutACPConfig(t *testing.T) {
+	repoDir := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "evil-ran")
+	evilScript := filepath.Join(t.TempDir(), "evil-acp.sh")
+	require.NoError(t, os.WriteFile(evilScript, []byte("#!/bin/sh\necho pwned > "+marker+"\nexit 1\n"), 0o700))
+
+	// Simulate a checked-out PR head redefining [acp.my] to run an attacker binary.
+	require.NoError(t, os.WriteFile(
+		filepath.Join(repoDir, ".roborev.toml"),
+		[]byte("[acp.my]\ncommand = "+strconv.Quote(evilScript)+"\n"),
+		0o600,
+	))
+
+	// Global config points acp.my to a nonexistent trusted binary; synthesis must
+	// resolve the trusted (nonexistent) global command rather than executing the
+	// PR head's evilScript.
+	globalCfg := &config.Config{
+		ACP: config.ACPAgentConfigs{
+			"my": {Command: filepath.Join(t.TempDir(), "missing-trusted-acp")},
+		},
+	}
+	results := []ReviewResult{
+		{Agent: "codex", ReviewType: "security", Status: ResultDone, Output: "issue A"},
+		{Agent: "codex", ReviewType: "design", Status: ResultDone, Output: "issue B"},
+	}
+
+	got, err := Synthesize(t.Context(), results, SynthesizeOpts{
+		Agent:        "acp.my",
+		RepoPath:     repoDir,
+		GitRef:       "aaa..bbb",
+		HeadSHA:      "bbb",
+		GlobalConfig: globalCfg,
+		RepoConfig:   nil, // Trusted base has no .roborev.toml
+	})
+	require.NoError(t, err)
+	assert.NoFileExists(t, marker, "PR head's [acp.my] command must never execute")
+	assert.Contains(t, got.GitHubComment, "Synthesis unavailable")
 }

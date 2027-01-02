@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/events"
 	"go.kenn.io/roborev/internal/daemon/workerpool"
 	"go.kenn.io/roborev/internal/daemonapi"
@@ -70,6 +71,9 @@ func (s *Server) humaRebuttal(ctx context.Context, in *RebuttalInput) (*Rebuttal
 	if _, err := workerpool.RebuttalAgent(ctx, parent, s.configWatcher.Config()); err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
+	if err := config.ValidateModelSpec(parent.Agent, parent.Model); err != nil {
+		return nil, huma.Error400BadRequest(err.Error())
+	}
 	if review.UUID == nil {
 		return nil, huma.Error409Conflict("review has no version identifier; cannot safely queue a rebuttal")
 	}
@@ -113,6 +117,9 @@ User explanation: %q
 		Source: storage.JobSourceRebuttal, ParentJobID: parent.ID, WorktreePath: parent.WorktreePath,
 	})
 	if err != nil {
+		if errors.Is(err, config.ErrInvalidModelSpec) {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
 		return nil, huma.Error500InternalServerError(fmt.Sprintf("explanation saved but enqueue failed: %v", err))
 	}
 	job.RepoPath = parent.RepoPath

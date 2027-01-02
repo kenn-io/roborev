@@ -136,10 +136,6 @@ func validateHooks(hooks []HookConfig) error {
 	return nil
 }
 
-type AdvancedConfig struct {
-	TasksEnabled bool `toml:"tasks_enabled" comment:"Enable the advanced Tasks workflow in the TUI."` // Enables advanced TUI tasks workflow
-}
-
 type AgentHookConfig struct {
 	TurnThreshold         int    `toml:"turn_threshold" comment:"Stop hook threshold; 0 disables Stop-based prompting."`
 	CommitThreshold       int    `toml:"commit_threshold" comment:"PostToolUse commit threshold; 0 disables commit-based prompting."`
@@ -300,7 +296,7 @@ type Config struct {
 	ReuseReviewSessionLookback int                             `toml:"reuse_review_session_lookback"` // 0 means no candidate cap
 	Experiments                map[string]ExperimentDefinition `toml:"experiments"`
 	ReviewGuidelines           string                          `toml:"review_guidelines" comment:"Extra review instructions added to prompts globally."`
-	FixGuidelines              string                          `toml:"fix_guidelines" comment:"Policy for evaluating review findings during automated fixes."`
+	FixGuidelines              string                          `toml:"fix_guidelines" comment:"Policy for evaluating review findings, added to Agent Hook reminders."`
 	DefaultAgent               string                          `toml:"default_agent" comment:"Default agent when no workflow-specific agent is set."`
 	DefaultModel               string                          `toml:"default_model"` // Default model for agents (format varies by agent)
 	DefaultBackupAgent         string                          `toml:"default_backup_agent"`
@@ -312,11 +308,10 @@ type Config struct {
 	PostCommitQuietPeriod      string                          `toml:"post_commit_quiet_period" comment:"Enqueue pending post-commit reviews after this long without a new commit, such as 5m. Empty or 0 disables the timer."`
 	HookTimeoutSeconds         int                             `toml:"hook_timeout_seconds" comment:"Post-commit hook request timeout in seconds. 0 or negative uses the platform default (3 on most systems, 30 on Windows where git subprocess spawns are slow)."`
 	PromptRetentionDays        int                             `toml:"prompt_retention_days" comment:"Delete stored prompts of finished review and range jobs after this many days; reviews are kept. 0 or negative keeps prompts forever."`
-	JobLogRetentionDays        int                             `toml:"job_log_retention_days" comment:"Delete job log files after this many days. 0 or negative keeps logs forever."`
+	JobLogRetentionDays        int                             `toml:"job_log_retention_days" comment:"Delete job log files after this many days (default: 30). 0 or negative keeps logs forever."`
 	AgentQuotaCooldown         string                          `toml:"agent_quota_cooldown" comment:"Maximum daemon-wide cooldown after an agent quota error, as a Go duration such as 30m."`
 	ReviewReasoning            string                          `toml:"review_reasoning" comment:"Default reasoning for reviews. Legacy: fast, standard, thorough, maximum. Exact: low, medium, high, xhigh, max."`
-	RefineReasoning            string                          `toml:"refine_reasoning" comment:"Default reasoning for refine. Legacy: fast, standard, thorough, maximum. Exact: low, medium, high, xhigh, max."`
-	FixReasoning               string                          `toml:"fix_reasoning" comment:"Default reasoning for fix. Legacy: fast, standard, thorough, maximum. Exact: low, medium, high, xhigh, max."`
+	FixReasoning               string                          `toml:"fix_reasoning" comment:"Default reasoning for compact, panel synthesis, and analyze --fix. Legacy: fast, standard, thorough, maximum. Exact: low, medium, high, xhigh, max."`
 
 	// Analysis-type-specific agent/model configuration
 	Analyze          map[string]AnalyzeConfig `toml:"analyze"`
@@ -336,16 +331,6 @@ type Config struct {
 	ReviewAgentXHigh      string `toml:"review_agent_xhigh"`
 	ReviewAgentMaximum    string `toml:"review_agent_maximum"`
 	ReviewAgentMax        string `toml:"review_agent_max"`
-	RefineAgent           string `toml:"refine_agent"`
-	RefineAgentFast       string `toml:"refine_agent_fast"`
-	RefineAgentLow        string `toml:"refine_agent_low"`
-	RefineAgentStandard   string `toml:"refine_agent_standard"`
-	RefineAgentMedium     string `toml:"refine_agent_medium"`
-	RefineAgentThorough   string `toml:"refine_agent_thorough"`
-	RefineAgentHigh       string `toml:"refine_agent_high"`
-	RefineAgentXHigh      string `toml:"refine_agent_xhigh"`
-	RefineAgentMaximum    string `toml:"refine_agent_maximum"`
-	RefineAgentMax        string `toml:"refine_agent_max"`
 	ReviewModel           string `toml:"review_model"`
 	ReviewModelFast       string `toml:"review_model_fast"`
 	ReviewModelLow        string `toml:"review_model_low"`
@@ -356,16 +341,6 @@ type Config struct {
 	ReviewModelXHigh      string `toml:"review_model_xhigh"`
 	ReviewModelMaximum    string `toml:"review_model_maximum"`
 	ReviewModelMax        string `toml:"review_model_max"`
-	RefineModel           string `toml:"refine_model"`
-	RefineModelFast       string `toml:"refine_model_fast"`
-	RefineModelLow        string `toml:"refine_model_low"`
-	RefineModelStandard   string `toml:"refine_model_standard"`
-	RefineModelMedium     string `toml:"refine_model_medium"`
-	RefineModelThorough   string `toml:"refine_model_thorough"`
-	RefineModelHigh       string `toml:"refine_model_high"`
-	RefineModelXHigh      string `toml:"refine_model_xhigh"`
-	RefineModelMaximum    string `toml:"refine_model_maximum"`
-	RefineModelMax        string `toml:"refine_model_max"`
 	FixAgent              string `toml:"fix_agent"`
 	FixAgentFast          string `toml:"fix_agent_fast"`
 	FixAgentLow           string `toml:"fix_agent_low"`
@@ -436,26 +411,22 @@ type Config struct {
 
 	// Backup agents for failover
 	ReviewBackupAgent   string `toml:"review_backup_agent"`
-	RefineBackupAgent   string `toml:"refine_backup_agent"`
 	FixBackupAgent      string `toml:"fix_backup_agent"`
 	SecurityBackupAgent string `toml:"security_backup_agent"`
 	DesignBackupAgent   string `toml:"design_backup_agent"`
 
 	// Backup models for failover (used when failing over to backup agent)
 	ReviewBackupModel   string `toml:"review_backup_model"`
-	RefineBackupModel   string `toml:"refine_backup_model"`
 	FixBackupModel      string `toml:"fix_backup_model"`
 	SecurityBackupModel string `toml:"security_backup_model"`
 	DesignBackupModel   string `toml:"design_backup_model"`
 
 	// Minimum severity thresholds (global defaults)
 	ReviewMinSeverity string `toml:"review_min_severity" comment:"Minimum severity for reviews: critical, high, medium, or low. Empty disables filtering."`
-	RefineMinSeverity string `toml:"refine_min_severity" comment:"Minimum severity for refine: critical, high, medium, or low. Empty disables filtering."`
-	FixMinSeverity    string `toml:"fix_min_severity" comment:"Minimum severity for fix: critical, high, medium, or low. Empty disables filtering."`
 
 	// Fix commit metadata
-	FixCommitAuthor       string   `toml:"fix_commit_author" comment:"Author for roborev-owned fix commits, formatted as Name <email>."`
-	FixCommitCoAuthoredBy []string `toml:"fix_commit_co_authored_by" comment:"Co-authored-by trailers for roborev-owned fix commits, each formatted as Name <email>."`
+	FixCommitAuthor       string   `toml:"fix_commit_author" comment:"Author to request for analyze --fix commits, formatted as Name <email>."`
+	FixCommitCoAuthoredBy []string `toml:"fix_commit_co_authored_by" comment:"Co-authored-by trailers to request for analyze --fix commits, each formatted as Name <email>."`
 
 	AllowUnsafeAgents   *bool `toml:"allow_unsafe_agents"`   // nil = not set, allows commands to choose their own default
 	DisableCodexSandbox bool  `toml:"disable_codex_sandbox"` // use --full-auto instead of --sandbox read-only (for systems where bwrap is broken)
@@ -546,16 +517,12 @@ type Config struct {
 	HideClosedByDefault    bool     `toml:"hide_closed_by_default" comment:"Hide closed reviews by default in the TUI queue."`
 	HideAddressedByDefault bool     `toml:"hide_addressed_by_default"` // deprecated: use hide_closed_by_default
 	ShowClassifyJobs       bool     `toml:"show_classify_jobs" comment:"Show auto-design-review classifier rows (and skipped design rows) in the TUI queue. Off by default to reduce noise."`
-	MouseEnabled           bool     `toml:"mouse_enabled" comment:"Enable mouse support in the TUI."`          // Enable mouse capture and mouse-driven TUI interactions
-	TabWidth               int      `toml:"tab_width"`                                                         // Tab expansion width for TUI rendering (default: 2)
-	HiddenColumns          []string `toml:"hidden_columns" comment:"Queue columns to hide in the TUI."`        // Column names to hide in queue table (e.g. ["branch", "agent"])
-	ColumnBorders          bool     `toml:"column_borders" comment:"Show column borders in the TUI queue."`    // Show ▕ separators between columns
-	ColumnOrder            []string `toml:"column_order" comment:"Custom queue column order in the TUI."`      // Custom queue column display order
-	TaskColumnOrder        []string `toml:"task_column_order" comment:"Custom Tasks column order in the TUI."` // Custom task column display order
-	ColumnConfigVersion    int      `toml:"column_config_version"`                                             // Tracks column migration version to avoid re-running one-shot migrations
-
-	// Advanced feature flags
-	Advanced AdvancedConfig `toml:"advanced"`
+	MouseEnabled           bool     `toml:"mouse_enabled" comment:"Enable mouse support in the TUI."`       // Enable mouse capture and mouse-driven TUI interactions
+	TabWidth               int      `toml:"tab_width"`                                                      // Tab expansion width for TUI rendering (default: 2)
+	HiddenColumns          []string `toml:"hidden_columns" comment:"Queue columns to hide in the TUI."`     // Column names to hide in queue table (e.g. ["branch", "agent"])
+	ColumnBorders          bool     `toml:"column_borders" comment:"Show column borders in the TUI queue."` // Show ▕ separators between columns
+	ColumnOrder            []string `toml:"column_order" comment:"Custom queue column order in the TUI."`   // Custom queue column display order
+	ColumnConfigVersion    int      `toml:"column_config_version"`                                          // Tracks column migration version to avoid re-running one-shot migrations
 
 	// ACP (Agent Client Protocol) configurations keyed by agent name
 	ACP ACPAgentConfigs `toml:"acp,omitempty"`
@@ -860,8 +827,6 @@ func (c *Config) ValidateValues() error {
 	}
 	return validateMinSeverityValues(
 		namedConfigValue{key: "review_min_severity", value: c.ReviewMinSeverity},
-		namedConfigValue{key: "refine_min_severity", value: c.RefineMinSeverity},
-		namedConfigValue{key: "fix_min_severity", value: c.FixMinSeverity},
 		namedConfigValue{key: "ci.min_severity", value: c.CI.MinSeverity},
 	)
 }
@@ -921,7 +886,6 @@ func (c *Config) validateReasoningSettings() error {
 		{key: "ci.label_reasoning", value: c.CI.LabelReasoning},
 		{key: "analyze_reasoning", value: c.AnalyzeReasoning},
 		{key: "review_reasoning", value: c.ReviewReasoning},
-		{key: "refine_reasoning", value: c.RefineReasoning},
 		{key: "fix_reasoning", value: c.FixReasoning},
 		{key: "classify_reasoning", value: c.ClassifyReasoning},
 	}
@@ -958,13 +922,10 @@ type RepoConfig struct {
 	ExcludedCommitPatterns          []string                        `toml:"excluded_commit_patterns" comment:"Commit message substrings that should skip review for this repo."`
 	DisplayName                     string                          `toml:"display_name" comment:"Display name shown for this repo in the TUI and output."`
 	ReviewReasoning                 string                          `toml:"review_reasoning" comment:"Reasoning for reviews in this repo. Legacy: fast, standard, thorough, maximum. Exact: low, medium, high, xhigh, max."`
-	RefineReasoning                 string                          `toml:"refine_reasoning" comment:"Reasoning for refine in this repo. Legacy: fast, standard, thorough, maximum. Exact: low, medium, high, xhigh, max."`
-	FixReasoning                    string                          `toml:"fix_reasoning" comment:"Reasoning for fix in this repo. Legacy: fast, standard, thorough, maximum. Exact: low, medium, high, xhigh, max."`
-	FixMinSeverity                  string                          `toml:"fix_min_severity" comment:"Minimum severity for fix in this repo: critical, high, medium, or low."`     // Minimum severity for fix: critical, high, medium, low
-	RefineMinSeverity               string                          `toml:"refine_min_severity" comment:"Minimum severity for refine in this repo: critical, high, medium, low."`  // Minimum severity for refine: critical, high, medium, low
+	FixReasoning                    string                          `toml:"fix_reasoning" comment:"Reasoning for compact, panel synthesis, and analyze --fix in this repo. Legacy: fast, standard, thorough, maximum. Exact: low, medium, high, xhigh, max."`
 	ReviewMinSeverity               string                          `toml:"review_min_severity" comment:"Minimum severity for reviews in this repo: critical, high, medium, low."` // Minimum severity for review: critical, high, medium, low
-	FixCommitAuthor                 string                          `toml:"fix_commit_author" comment:"Author for roborev-owned fix commits in this repo, formatted as Name <email>."`
-	FixCommitCoAuthoredBy           []string                        `toml:"fix_commit_co_authored_by" comment:"Co-authored-by trailers for roborev-owned fix commits in this repo, each formatted as Name <email>."`
+	FixCommitAuthor                 string                          `toml:"fix_commit_author" comment:"Author to request for analyze --fix commits in this repo, formatted as Name <email>."`
+	FixCommitCoAuthoredBy           []string                        `toml:"fix_commit_co_authored_by" comment:"Co-authored-by trailers to request for analyze --fix commits in this repo, each formatted as Name <email>."`
 	ExcludePatterns                 []string                        `toml:"exclude_patterns" comment:"Filenames or glob patterns to exclude from review diffs for this repo."`
 	SnapshotDir                     string                          `toml:"snapshot_dir" comment:"Repo-local directory for temporary diff and prior-review snapshots."`
 	PostCommitReview                string                          `toml:"post_commit_review" comment:"Automatic post-commit review mode for this repo: commit or branch."` // "commit" (default) or "branch"
@@ -1001,16 +962,6 @@ type RepoConfig struct {
 	ReviewAgentXHigh      string `toml:"review_agent_xhigh" comment:"Agent override for xhigh review in this repo."`
 	ReviewAgentMaximum    string `toml:"review_agent_maximum" comment:"Agent override for maximum review in this repo."`
 	ReviewAgentMax        string `toml:"review_agent_max" comment:"Agent override for max review in this repo."`
-	RefineAgent           string `toml:"refine_agent" comment:"Agent override for refine in this repo."`
-	RefineAgentFast       string `toml:"refine_agent_fast" comment:"Agent override for fast refine in this repo."`
-	RefineAgentLow        string `toml:"refine_agent_low" comment:"Agent override for low refine in this repo."`
-	RefineAgentStandard   string `toml:"refine_agent_standard" comment:"Agent override for standard refine in this repo."`
-	RefineAgentMedium     string `toml:"refine_agent_medium" comment:"Agent override for medium refine in this repo."`
-	RefineAgentThorough   string `toml:"refine_agent_thorough" comment:"Agent override for thorough refine in this repo."`
-	RefineAgentHigh       string `toml:"refine_agent_high" comment:"Agent override for high refine in this repo."`
-	RefineAgentXHigh      string `toml:"refine_agent_xhigh" comment:"Agent override for xhigh refine in this repo."`
-	RefineAgentMaximum    string `toml:"refine_agent_maximum" comment:"Agent override for maximum refine in this repo."`
-	RefineAgentMax        string `toml:"refine_agent_max" comment:"Agent override for max refine in this repo."`
 	ReviewModel           string `toml:"review_model" comment:"Model override for standard review in this repo."`
 	ReviewModelFast       string `toml:"review_model_fast" comment:"Model override for fast review in this repo."`
 	ReviewModelLow        string `toml:"review_model_low" comment:"Model override for low review in this repo."`
@@ -1021,16 +972,6 @@ type RepoConfig struct {
 	ReviewModelXHigh      string `toml:"review_model_xhigh" comment:"Model override for xhigh review in this repo."`
 	ReviewModelMaximum    string `toml:"review_model_maximum" comment:"Model override for maximum review in this repo."`
 	ReviewModelMax        string `toml:"review_model_max" comment:"Model override for max review in this repo."`
-	RefineModel           string `toml:"refine_model" comment:"Model override for standard refine in this repo."`
-	RefineModelFast       string `toml:"refine_model_fast" comment:"Model override for fast refine in this repo."`
-	RefineModelLow        string `toml:"refine_model_low" comment:"Model override for low refine in this repo."`
-	RefineModelStandard   string `toml:"refine_model_standard" comment:"Model override for standard refine in this repo."`
-	RefineModelMedium     string `toml:"refine_model_medium" comment:"Model override for medium refine in this repo."`
-	RefineModelThorough   string `toml:"refine_model_thorough" comment:"Model override for thorough refine in this repo."`
-	RefineModelHigh       string `toml:"refine_model_high" comment:"Model override for high refine in this repo."`
-	RefineModelXHigh      string `toml:"refine_model_xhigh" comment:"Model override for xhigh refine in this repo."`
-	RefineModelMaximum    string `toml:"refine_model_maximum" comment:"Model override for maximum refine in this repo."`
-	RefineModelMax        string `toml:"refine_model_max" comment:"Model override for max refine in this repo."`
 	FixAgent              string `toml:"fix_agent" comment:"Agent override for fix in this repo."`
 	FixAgentFast          string `toml:"fix_agent_fast" comment:"Agent override for fast fix in this repo."`
 	FixAgentLow           string `toml:"fix_agent_low" comment:"Agent override for low fix in this repo."`
@@ -1101,14 +1042,12 @@ type RepoConfig struct {
 
 	// Backup agents for failover
 	ReviewBackupAgent   string `toml:"review_backup_agent" comment:"Backup agent for review in this repo."`
-	RefineBackupAgent   string `toml:"refine_backup_agent" comment:"Backup agent for refine in this repo."`
 	FixBackupAgent      string `toml:"fix_backup_agent" comment:"Backup agent for fix in this repo."`
 	SecurityBackupAgent string `toml:"security_backup_agent" comment:"Backup agent for security review in this repo."`
 	DesignBackupAgent   string `toml:"design_backup_agent" comment:"Backup agent for design review in this repo."`
 
 	// Backup models for failover (used when failing over to backup agent)
 	ReviewBackupModel   string `toml:"review_backup_model" comment:"Backup model for review in this repo."`
-	RefineBackupModel   string `toml:"refine_backup_model" comment:"Backup model for refine in this repo."`
 	FixBackupModel      string `toml:"fix_backup_model" comment:"Backup model for fix in this repo."`
 	SecurityBackupModel string `toml:"security_backup_model" comment:"Backup model for security review in this repo."`
 	DesignBackupModel   string `toml:"design_backup_model" comment:"Backup model for design review in this repo."`
@@ -1171,7 +1110,6 @@ func (c *RepoConfig) Validate() (err error) {
 	reasoning := []namedConfigValue{
 		{key: "analyze_reasoning", value: c.AnalyzeReasoning},
 		{key: "review_reasoning", value: c.ReviewReasoning},
-		{key: "refine_reasoning", value: c.RefineReasoning},
 		{key: "fix_reasoning", value: c.FixReasoning},
 		{key: "classify_reasoning", value: c.ClassifyReasoning},
 		{key: "ci.reasoning", value: c.CI.Reasoning},
@@ -1181,8 +1119,6 @@ func (c *RepoConfig) Validate() (err error) {
 		return err
 	}
 	return validateMinSeverityValues(
-		namedConfigValue{key: "fix_min_severity", value: c.FixMinSeverity},
-		namedConfigValue{key: "refine_min_severity", value: c.RefineMinSeverity},
 		namedConfigValue{key: "review_min_severity", value: c.ReviewMinSeverity},
 		namedConfigValue{key: "ci.min_severity", value: c.CI.MinSeverity},
 	)
@@ -1209,27 +1145,31 @@ const (
 	// handler's sequential git calls can exceed the non-Windows budget before
 	// it can reply. The default is raised 10x to absorb that overhead. See #916.
 	DefaultHookTimeoutWindows = 30 * time.Second
+	// DefaultJobLogRetentionDays is the default number of days to retain raw
+	// per-job agent output logs before automatic cleanup removes them.
+	DefaultJobLogRetentionDays = 30
 )
 
 // DefaultConfig returns the default configuration
 func DefaultConfig() *Config {
 	cfg := &Config{
-		ServerAddr:         "127.0.0.1:7373",
-		MaxWorkers:         4,
-		ReviewContextCount: DefaultReviewContextCount,
-		DefaultAgent:       "codex",
-		JobTimeoutMinutes:  30,
-		AgentQuotaCooldown: DefaultAgentQuotaCooldown.String(),
-		CodexCmd:           "codex",
-		ClaudeCodeCmd:      "claude",
-		CursorCmd:          "agent",
-		PiCmd:              "pi",
-		OpenCodeCmd:        "opencode",
-		MuseCmd:            "muse",
-		OmpCmd:             "omp",
-		GrokCmd:            "grok",
-		DroidCmd:           "droid",
-		MouseEnabled:       true,
+		ServerAddr:          "127.0.0.1:7373",
+		MaxWorkers:          4,
+		ReviewContextCount:  DefaultReviewContextCount,
+		DefaultAgent:        "codex",
+		JobTimeoutMinutes:   30,
+		JobLogRetentionDays: DefaultJobLogRetentionDays,
+		AgentQuotaCooldown:  DefaultAgentQuotaCooldown.String(),
+		CodexCmd:            "codex",
+		ClaudeCodeCmd:       "claude",
+		CursorCmd:           "agent",
+		PiCmd:               "pi",
+		OpenCodeCmd:         "opencode",
+		MuseCmd:             "muse",
+		OmpCmd:              "omp",
+		GrokCmd:             "grok",
+		DroidCmd:            "droid",
+		MouseEnabled:        true,
 		Cost: CostConfig{
 			Timeout: "10s",
 		},
@@ -2420,13 +2360,53 @@ func ResolveAutoClosePassingReviews(repoPath string, globalCfg *Config) bool {
 	return resolveBool(globalVal, repoVal)
 }
 
-// ResolveExcludePatterns returns the merged exclude patterns from
-// repo config and global config. Repo patterns are read from the
-// default branch (like review guidelines) to prevent untrusted
-// branches from suppressing files in reviews. Falls back to the
-// filesystem config only when no default branch config exists.
-// Global patterns are appended after repo patterns (deduplicated).
-//
+// LoadUntrackedRepoConfig loads per-repo config from .roborev.toml only when
+// the file is not tracked in Git. Commit and branch reviews use this so a
+// branch that commits its own .roborev.toml cannot override a default branch
+// that has only REVIEW.md (or no repo config at all), while an untracked local
+// .roborev.toml still applies during local setup.
+func LoadUntrackedRepoConfig(ctx context.Context, repoPath string) (*RepoConfig, error) {
+	path := RepoConfigPathCtx(ctx, repoPath)
+	// When RepoConfigPathCtx falls back to the main worktree, it has already
+	// verified that the file is untracked there.
+	if rel, err := filepath.Rel(repoPath, path); err == nil && filepath.IsLocal(filepath.Clean(rel)) {
+		tracked, trackErr := git.HasTrackedFilesUnderCtx(ctx, repoPath, path)
+		if trackErr != nil || tracked {
+			return nil, nil
+		}
+	}
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	cfg, _, err := parseRepoConfig(data)
+	return cfg, err
+}
+
+// ResolveExcludePatternsFromConfig resolves exclude patterns from already-loaded
+// trusted configuration without reading the working tree. Security reviews skip
+// repo-level patterns so a repository cannot suppress files from review.
+func ResolveExcludePatternsFromConfig(
+	repoCfg *RepoConfig, globalCfg *Config, reviewType string,
+) []string {
+	var repo []string
+	if !strings.EqualFold(strings.TrimSpace(reviewType), "security") && repoCfg != nil {
+		repo = repoCfg.ExcludePatterns
+	}
+	var global []string
+	if globalCfg != nil {
+		global = globalCfg.ExcludePatterns
+	}
+	if len(repo) == 0 && len(global) == 0 {
+		return nil
+	}
+	return mergePatterns(repo, global)
+}
+
+// ResolveExcludePatterns returns the effective exclude patterns for a repo.
 // Security reviews skip repo-level patterns entirely so a
 // compromised default branch cannot suppress files from review.
 func ResolveExcludePatterns(
@@ -2434,7 +2414,7 @@ func ResolveExcludePatterns(
 	repoPath string, globalCfg *Config, reviewType string,
 ) []string {
 	var repo []string
-	if reviewType != "security" {
+	if !strings.EqualFold(strings.TrimSpace(reviewType), "security") {
 		repo = loadRepoExcludePatterns(ctx, repoPath)
 	}
 	var global []string
@@ -2455,7 +2435,7 @@ func ResolveExcludePatternsLocal(
 	repoPath string, globalCfg *Config, reviewType string,
 ) []string {
 	var repo []string
-	if reviewType != "security" {
+	if !strings.EqualFold(strings.TrimSpace(reviewType), "security") {
 		if fsCfg, err := LoadRepoConfig(repoPath); err == nil && fsCfg != nil {
 			repo = fsCfg.ExcludePatterns
 		}
@@ -2477,13 +2457,20 @@ func ResolveExcludePatternsLocal(
 // to prevent untrusted branches from controlling review scope.
 func loadRepoExcludePatterns(ctx context.Context, repoPath string) []string {
 	onDefault := LoadDefaultBranchConfig(ctx, repoPath)
-	if onDefault.Err != nil && IsConfigParseError(onDefault.Err) {
+	if onDefault.Err != nil && (IsConfigParseError(onDefault.Err) || IsExperimentConfigError(onDefault.Err)) {
 		return nil
 	}
 	if onDefault.Config != nil {
 		return onDefault.Config.ExcludePatterns
 	}
-	if fsCfg, err := LoadRepoConfig(repoPath); err == nil && fsCfg != nil {
+	var fsCfg *RepoConfig
+	var err error
+	if onDefault.Ref != "" && onDefault.Err == nil {
+		fsCfg, err = LoadUntrackedRepoConfig(ctx, repoPath)
+	} else {
+		fsCfg, err = LoadRepoConfig(repoPath)
+	}
+	if err == nil && fsCfg != nil {
 		return fsCfg.ExcludePatterns
 	}
 	return nil
@@ -2609,8 +2596,15 @@ const (
 // 2. Global config (default_max_prompt_size in config.toml)
 // 3. Default (200KB)
 func ResolveMaxPromptSize(repoPath string, globalCfg *Config) int {
+	repoCfg, _ := LoadRepoConfig(repoPath)
+	return ResolveMaxPromptSizeFromConfig(repoCfg, globalCfg)
+}
+
+// ResolveMaxPromptSizeFromConfig determines the maximum prompt size from
+// already-loaded configuration without reading the working tree.
+func ResolveMaxPromptSizeFromConfig(repoCfg *RepoConfig, globalCfg *Config) int {
 	var repoVal int
-	if repoCfg, err := LoadRepoConfig(repoPath); err == nil && repoCfg != nil {
+	if repoCfg != nil {
 		repoVal = clampPositive(repoCfg.MaxPromptSize)
 	}
 	var globalVal int

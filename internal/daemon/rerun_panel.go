@@ -209,6 +209,9 @@ func (s *Server) rerunPanelRun(job *storage.ReviewJob, requestID uuid.UUID) (*da
 
 	_, synthJob, replayed, err := cistore.EnqueuePanelRerun(s.db, memberOpts, synthOpts, requestID, job.ID)
 	if err != nil {
+		if errors.Is(err, config.ErrInvalidModelSpec) {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
 		if errors.Is(err, cistore.ErrCIPanelActive) || errors.Is(err, cistore.ErrCIPanelTargetMissing) {
 			return nil, huma.Error409Conflict(err.Error())
 		}

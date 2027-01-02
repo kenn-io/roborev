@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Older CompleteFixJob stored verdict_bool even for empty outputs. Listings
+// Older releases stored verdict_bool for free-form jobs even for empty outputs. Listings
 // rely on non-NULL verdict_bool implying a non-empty output, so the startup
 // backfill pass must clear those legacy rows.
 func TestBackfillVerdictBoolSkipsFreeFormJobs(t *testing.T) {

@@ -23,7 +23,7 @@ run = "fastgcl -name custom-gcl -destination"
 
 [tasks.lint-workflow-retries]
 description = "Check that workflow downloads retry"
-tools = { "go:go.kenn.io/kit/cmd/kennlint" = "0.86.0" }
+tools = { "go:go.kenn.io/kit/cmd/kennlint" = "0.88.0" }
 run = "kennlint workflow-retries"
 
 [tasks.lint-actions]
@@ -33,7 +33,7 @@ run = "jactionlint --profile=correctness --no-online --shellcheck= --pyflakes="
 
 [tasks.install-scripts]
 description = "Generate the installers. Pass -check to compare them instead."
-tools = { "go:go.kenn.io/kit/cmd/kennlint" = "0.86.0" }
+tools = { "go:go.kenn.io/kit/cmd/kennlint" = "0.88.0" }
 run = "kennlint install-scripts"
 
 # Keep oapi-codegen at the version of its runtime package in go.mod.

@@ -4,20 +4,11 @@ import (
 	"fmt"
 	"strings"
 
-	"charm.land/lipgloss/v2"
 	xansi "github.com/charmbracelet/x/ansi"
-	"github.com/mattn/go-runewidth"
 
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/tokens"
 )
-
-// reviewFixPanelPaneReserve is the number of pane rows the inline fix panel
-// occupies when open (label + top border + input line + bottom border +
-// help line), mirroring render_review.go's panelReserve so scroll math
-// (renderReviewPaneBody / reviewPaneScrollInfo) never drifts from what's
-// actually rendered.
-const reviewFixPanelPaneReserve = 5
 
 // reviewPaneHeaderLines returns the compact header lines rendered above the
 // markdown body in the split detail pane: title, an optional verdict/closed/
@@ -79,24 +70,13 @@ func (m model) reviewPaneBodyLines(innerW int) []string {
 }
 
 // renderReviewPaneBody renders the current review body-only for the split
-// detail pane: exactly innerH clean lines. When m.reviewFixPanelOpen, the
-// inline fix panel (adapted from render_review.go's full-screen block) is
-// reserved out of the body budget and appended after it, so the pane never
-// silently swallows keystrokes without showing where they're going -- see
-// handleKeyMsg's reviewFixPanelFocused capture at the top of the key
-// dispatch chain.
+// detail pane: exactly innerH clean lines.
 func (m model) renderReviewPaneBody(innerW, innerH int) []string {
-	panelReserve := 0
-	if m.reviewFixPanelOpen {
-		panelReserve = reviewFixPanelPaneReserve
-	}
-	bodyH := max(innerH-panelReserve, 1)
-
 	out := append([]string{}, m.reviewPaneHeaderLines(innerW)...)
 
 	// Markdown body, windowed by m.reviewScroll.
 	lines := m.reviewPaneBodyLines(innerW)
-	visible := max(bodyH-len(out), 1)
+	visible := max(innerH-len(out), 1)
 	maxScroll := max(len(lines)-visible, 0)
 	if m.mdCache != nil {
 		m.mdCache.lastReviewMaxScroll = maxScroll
@@ -106,92 +86,10 @@ func (m model) renderReviewPaneBody(innerW, innerH int) []string {
 	for i := start; i < min(start+visible, len(lines)); i++ {
 		out = append(out, xansi.Truncate(lines[i], innerW, ""))
 	}
-	for len(out) < bodyH {
-		out = append(out, "")
-	}
-	out = out[:bodyH]
-
-	if m.reviewFixPanelOpen {
-		out = append(out, m.renderReviewFixPanelPaneLines(innerW)...)
-	}
 	for len(out) < innerH {
 		out = append(out, "")
 	}
 	return out[:innerH]
-}
-
-// renderReviewFixPanelPaneLines renders the inline fix panel adapted for
-// the split detail pane at innerW, producing exactly
-// reviewFixPanelPaneReserve lines. Mirrors render_review.go's full-screen
-// fix panel block (focused: label + bordered input + help; unfocused:
-// dimmed label + gray box + hint) so the two stay visually consistent; kept
-// separate rather than shared because the two write to different targets
-// (a line slice here vs. a strings.Builder with "\x1b[K" trailers there).
-func (m model) renderReviewFixPanelPaneLines(innerW int) []string {
-	boxW := max(innerW-2, 10) // box inner width; total visual width = boxW+2 (borders)
-	trunc := func(s string) string { return xansi.Truncate(s, innerW, "") }
-	planState := "off"
-	if m.fixPlanFirst {
-		planState = "on"
-	}
-
-	var out []string
-	if m.reviewFixPanelFocused {
-		label := "Fix: enter instructions | Plan first: " + planState
-		if runewidth.StringWidth(label) > innerW {
-			label = runewidth.Truncate(label, innerW, "")
-		}
-		out = append(out, label)
-
-		inputDisplay := m.fixPromptText
-		// lipgloss v2's Width is border-box: content wider than boxW-2
-		// wraps the box past its 3-line budget, and the 5-line pane cap
-		// then silently drops the help line. " > " (3) + "_" (1) = 4
-		// overhead, so the input itself may use boxW-6.
-		maxInputLen := boxW - 6
-		if runewidth.StringWidth(inputDisplay) > maxInputLen {
-			runes := []rune(inputDisplay)
-			for runewidth.StringWidth(string(runes)) > maxInputLen {
-				runes = runes[1:]
-			}
-			inputDisplay = string(runes)
-		}
-		content := fmt.Sprintf(" > %s_", inputDisplay)
-		boxStyle := lipgloss.NewStyle().
-			Border(lipgloss.NormalBorder()).
-			BorderForeground(adaptiveColor("125", "205")). // magenta/pink (active)
-			Width(boxW)
-		for line := range strings.SplitSeq(strings.TrimRight(boxStyle.Render(content), "\n"), "\n") {
-			out = append(out, trunc(line))
-		}
-		out = append(out, trunc(helpStyle.Render("ctrl+p: plan | tab: scroll review | enter: submit | esc: close")))
-	} else {
-		out = append(out, trunc(statusStyle.Render("Fix (Tab to focus) | Plan first: "+planState)))
-
-		inputDisplay := m.fixPromptText
-		if inputDisplay == "" {
-			inputDisplay = "(blank = default)"
-		}
-		// Border-box again: " " (1) + display must fit in boxW-2.
-		if runewidth.StringWidth(inputDisplay) > boxW-3 {
-			inputDisplay = runewidth.Truncate(inputDisplay, boxW-3, "")
-		}
-		content := " " + inputDisplay
-		boxStyle := lipgloss.NewStyle().
-			Border(lipgloss.NormalBorder()).
-			BorderForeground(adaptiveColor("242", "246")). // gray (inactive)
-			Foreground(adaptiveColor("242", "246")).
-			Width(boxW)
-		for line := range strings.SplitSeq(strings.TrimRight(boxStyle.Render(content), "\n"), "\n") {
-			out = append(out, trunc(statusStyle.Render(line)))
-		}
-		out = append(out, trunc(helpStyle.Render("F: fix | tab: focus fix panel")))
-	}
-
-	for len(out) < reviewFixPanelPaneReserve {
-		out = append(out, "")
-	}
-	return out[:reviewFixPanelPaneReserve]
 }
 
 // reviewPaneScrollInfo reports the visible body window for the info line.
@@ -201,12 +99,8 @@ func (m model) reviewPaneScrollInfo(innerW, innerH int) (start, end, total int) 
 		return 0, 0, 0
 	}
 	headerLines := len(m.reviewPaneHeaderLines(innerW))
-	panelReserve := 0
-	if m.reviewFixPanelOpen {
-		panelReserve = reviewFixPanelPaneReserve
-	}
 	lines := m.reviewPaneBodyLines(innerW)
-	visible := max(innerH-headerLines-panelReserve, 1)
+	visible := max(innerH-headerLines, 1)
 	total = len(lines)
 	start = max(min(m.reviewScroll, max(total-visible, 0)), 0)
 	end = min(start+visible, total)

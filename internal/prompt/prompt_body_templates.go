@@ -52,10 +52,6 @@ func renderDirtyPromptContext(ctx TemplateContext) (string, error) {
 	return executePromptTemplate("assembled_dirty.md.gotmpl", ctx)
 }
 
-func renderAddressPromptContext(ctx TemplateContext) (string, error) {
-	return executePromptTemplate("assembled_address.md.gotmpl", ctx)
-}
-
 func renderSystemPrompt(name string, view SystemTemplateContext) (string, error) {
 	return executePromptTemplate(name, TemplateContext{System: &view})
 }

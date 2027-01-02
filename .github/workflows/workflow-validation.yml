@@ -30,12 +30,11 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
       - uses: jdx/mise-action@v5.2.5
         with:
           install: false
       - name: Check workflow download retries
-        run: kit-retry 3 5 make lint-workflow-retries
+        run: make lint-workflow-retries
       - name: Lint workflows
         run: make check-actions
 
@@ -50,7 +49,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.86.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.88.0
 
       - name: Verify the workflow action lockfile
         env:

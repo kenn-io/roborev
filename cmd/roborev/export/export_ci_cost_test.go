@@ -41,7 +41,7 @@ func writeCICostTestPage(t *testing.T, w http.ResponseWriter, truncated bool, ne
 func TestExportCICostCmdFollowsCursors(t *testing.T) {
 	assert := assert.New(t)
 	var calls []string
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 		Routes: map[string]http.HandlerFunc{"/api/export/ci-costs": func(w http.ResponseWriter, r *http.Request) {
 			calls = append(calls, r.URL.RawQuery)
 			assert.Equal(http.MethodGet, r.Method)
@@ -111,7 +111,7 @@ func TestExportCICostCmdAutoPaginationPreservesSince(t *testing.T) {
 	sinceText := since.Format(time.RFC3339)
 
 	callCount := 0
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 		Routes: map[string]http.HandlerFunc{"/api/export/ci-costs": func(w http.ResponseWriter, r *http.Request) {
 			callCount++
 			opts := reports.ExportCICostOptions{
@@ -164,7 +164,7 @@ func TestExportCICostCmdAutoPaginationPreservesSince(t *testing.T) {
 func TestExportCICostCmdPropagatesLimitAndLegacy(t *testing.T) {
 	assert := assert.New(t)
 	callCount := 0
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 		Routes: map[string]http.HandlerFunc{"/api/export/ci-costs": func(w http.ResponseWriter, r *http.Request) {
 			callCount++
 			assert.Equal("2", r.URL.Query().Get("limit"))
@@ -205,7 +205,7 @@ func TestExportCICostCmdValidatesOptions(t *testing.T) {
 
 func TestExportCICostCmdRejectsEmptyCursor(t *testing.T) {
 	var daemonHit atomic.Bool
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 		Routes: map[string]http.HandlerFunc{"/api/export/ci-costs": func(w http.ResponseWriter, r *http.Request) {
 			daemonHit.Store(true)
 			writeCICostTestPage(t, w, false, new("cursor-1"), []map[string]any{})
@@ -237,7 +237,7 @@ func TestExportCICostCmdRejectsInvalidPagination(t *testing.T) {
 		{name: "empty page", next: new("cursor-1"), jobs: []map[string]any{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+			clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 				Routes: map[string]http.HandlerFunc{"/api/export/ci-costs": func(w http.ResponseWriter, r *http.Request) {
 					writeCICostTestPage(t, w, true, tc.next, tc.jobs)
 				}},
@@ -252,7 +252,7 @@ func TestExportCICostCmdRejectsInvalidPagination(t *testing.T) {
 }
 
 func TestExportCICostCmdUsesCursorResetExitCode(t *testing.T) {
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 		Routes: map[string]http.HandlerFunc{"/api/export/ci-costs": func(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "export cursor database reset", http.StatusConflict)
 		}},

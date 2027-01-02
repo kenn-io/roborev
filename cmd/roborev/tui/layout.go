@@ -107,19 +107,8 @@ func (m model) resolveLayout() splitlayout.Mode {
 
 // splitActive reports whether the split composition should render: split
 // layout is on and the current view is one of the two split-rooted views.
-// Transient views (prompt, comment, help, log, ...) remain full-screen. A
-// tasks-origin review (reviewFromView == viewTasks) is ALSO excluded even
-// though currentView == viewReview: fix tasks live in m.fixJobs, not
-// m.jobs, so the split's list pane (which only ever shows m.jobs rows) and
-// renderDetailPane's m.selectedJob() lookup (m.jobs/panelMembers-only)
-// have nothing to resolve selectedJobID against -- it would render "No job
-// selected" instead of the loaded review. A tasks-origin review renders
-// full-screen via the ordinary review renderer instead, same as any other
-// transient view.
+// Transient views (prompt, comment, help, log, ...) remain full-screen.
 func (m model) splitActive() bool {
-	if m.currentView == viewReview && m.reviewFromView == viewTasks {
-		return false
-	}
 	return m.layout == splitlayout.Split &&
 		(m.currentView == viewQueue || m.currentView == viewReview)
 }
@@ -172,31 +161,13 @@ func (m *model) applyLayout(target splitlayout.Mode) {
 	// stale attempt's review (external rerun observed, refetch not yet
 	// landed) into stacked full-screen, where splitReconcileDetail no
 	// longer runs to replace it and the stacked review actions
-	// (close/comment/fix) would target the obsolete attempt indefinitely.
-	// A tasks-origin review is preserved unconditionally: its fix job
-	// never resolves in m.jobs, so selectedReviewLoaded is false for it by
-	// construction, yet the review on screen is exactly what the user is
-	// reading and stacked continues to render it the same way.
-	if m.focus == focusDetail && m.currentReview != nil &&
-		(m.reviewFromView == viewTasks || m.selectedReviewLoaded()) {
+	// (close/comment) would target the obsolete attempt indefinitely.
+	if m.focus == focusDetail && m.currentReview != nil && m.selectedReviewLoaded() {
 		m.currentView = viewReview
 	} else {
 		m.currentView = viewQueue
 		m.currentReview = nil
 		m.reviewScroll = 0
-		// The displayed review was just discarded, and an OPEN panel is
-		// bound to whatever review is displayed (fixPromptJobID stamped
-		// when it opened). Left open, the next review to render in stacked
-		// -- e.g. Enter on a failed job, whose synchronous synthesis
-		// assigns currentReview directly without acceptReview's wrong-job
-		// panel close -- would show the panel still bound to the previous
-		// job, and submitting would start a fix for a job no longer on
-		// screen. A PENDING intent is left alone: it is bound to the
-		// SELECTION, which this branch does not move, and its response is
-		// consumed through acceptReview, which re-binds correctly.
-		if m.reviewFixPanelOpen {
-			m.closeFixPanel()
-		}
 	}
 }
 
@@ -205,18 +176,14 @@ func (m *model) applyLayout(target splitlayout.Mode) {
 // split-layout concern:
 //
 //  1. ABANDONMENT (any layout): a genuine selection change abandons the
-//     old job's pending intents -- the pending-open request and a fix
-//     panel bound to it (outside split, only a PENDING panel: an open one
-//     is bound to the review displayed full-screen, not to the queue
-//     selection -- see the inline comment below) -- and invalidates that
-//     job's in-flight dispatch by bumping detailFollowGen. The abandonment rule is "the selection
-//     leaving a job abandons its pending requests, whoever moves it";
-//     layout is irrelevant to it. Gated on split layout, stacked mode
-//     would let a user press Enter or F on job X, navigate to Y, return
-//     to X before the response arrived, and have the abandoned response
-//     accepted -- unexpectedly opening X's review or fix panel with no
-//     fresh keypress. The gen bump rejects that response, and the
-//     disarms make it un-rescuable.
+//     old job's pending-open request and invalidates that job's in-flight
+//     dispatch by bumping detailFollowGen. The abandonment rule is "the
+//     selection leaving a job abandons its pending requests, whoever moves
+//     it"; layout is irrelevant to it. Gated on split layout, stacked mode
+//     would let a user press Enter on job X, navigate to Y, return to X
+//     before the response arrived, and have the abandoned response accepted
+//     -- unexpectedly opening X's review with no fresh keypress. The gen bump
+//     rejects that response, and the disarm makes it un-rescuable.
 //  2. DETAIL FOLLOW (split only): scheduleDetailFollow arms the debounced
 //     fetch for the new selection, stops the old job's pane log tail and
 //     clears splitDetailErr. Stacked has no pane, so none of that
@@ -242,37 +209,21 @@ func (m model) followSelectionChange(prevSelected int64) (model, tea.Cmd) {
 		return m, nil
 	}
 	// The guard above is what proves the selection GENUINELY changed --
-	// the precondition both disarms require (a same-job bootstrap must
-	// NOT reach these). See disarmPendingReviewOpen's doc.
+	// the precondition the disarm requires (a same-job bootstrap must
+	// NOT reach it). See disarmPendingReviewOpen's doc.
 	m.disarmPendingReviewOpen()
 	m.abandonInFlightSelectionRequests()
 	if m.layout != splitlayout.Split {
-		// Outside split only the PENDING half of the fix intent is
-		// selection-bound (the same asymmetry as handleJobsMsg's
-		// normalization epilogue): F was pressed with the selection on the
-		// intent's job and no review on screen yet, so the selection moving
-		// off it abandons the request. An OPEN panel is different outside
-		// split -- it is bound to the review displayed full-screen, and the
-		// selection can move under it without the display changing (a
-		// control-socket close of a hidden job, a rollback), so closing it
-		// here would dump an in-progress fix prompt for a review the user
-		// is still looking at. Displayed-review changes close open panels
-		// at their own sites (review nav, the wrong-job acceptance guard).
-		if m.reviewFixPanelPending && !m.reviewFixPanelOpen &&
-			m.fixPromptJobID != m.selectedJobID {
-			m.closeFixPanel()
-		}
-		// A detailFollowGen bumper -- classified ABANDONMENT, disarms
+		// A detailFollowGen bumper -- classified ABANDONMENT, disarm
 		// performed inline above per the field's contract (tui.go). The
 		// bump dooms the abandoned dispatch's response at the gen gate;
-		// with the intents disarmed it is also un-rescuable
+		// with the intent disarmed it is also un-rescuable
 		// (reviewIntentRescuable requires an armed intent). No tick is
 		// scheduled: there is no pane to follow in stacked, and
 		// handleDetailFollowTick would drop it anyway.
 		m.detailFollowGen++
 		return m, nil
 	}
-	m.closeFixPanelIfJobChanged()
 	return m.scheduleDetailFollow()
 }
 
@@ -304,9 +255,8 @@ func (m *model) abandonInFlightSelectionRequests() {
 }
 
 // disarmPendingReviewOpen clears the pending-open intent
-// (pendingReviewOpenJobID/Origin/Seq, tui.go). Unlike closeFixPanelIfJobChanged,
-// this has no per-call job comparison to make it self-guarding -- it doesn't
-// compare against anything, it just clears -- so callers must only invoke it
+// (pendingReviewOpenJobID/Origin/Seq, tui.go). It
+// has no per-call job comparison to make it self-guarding, so callers must only invoke it
 // at a point where the selection is ALREADY KNOWN to have genuinely changed.
 //
 // This deliberately does NOT live in scheduleDetailFollow:
@@ -333,7 +283,7 @@ func (m model) scheduleDetailFollow() (model, tea.Cmd) {
 	// A detailFollowGen bumper -- see that field's doc comment (tui.go)
 	// for the contract every bumper must satisfy. This one is incidental
 	// refresh, not abandonment, so it must not (and does not) disarm
-	// either pending intent.
+	// the pending intent.
 	m.detailFollowGen++
 	gen := m.detailFollowGen
 	m.reviewScroll = 0
@@ -351,8 +301,8 @@ func (m model) scheduleDetailFollow() (model, tea.Cmd) {
 		m.paneLog.seq++
 		m.paneLog.streaming = false
 	}
-	// NEITHER pending intent (pendingReviewOpen*, the fix panel) is
-	// touched here. Both disarms live in followSelectionChange, behind
+	// The pending intent (pendingReviewOpen*) is not touched here. The
+	// disarm lives in followSelectionChange, behind
 	// its selection-actually-changed guard, because this function cannot
 	// tell a real selection change from a same-job bootstrap: it is
 	// called both by followSelectionChange (abandonment already performed
@@ -555,25 +505,6 @@ func (m model) maybeBootstrapDetail() (model, tea.Cmd) {
 	if m.layout != splitlayout.Split {
 		return m, nil
 	}
-	// A tasks-origin review renders full-screen even while split is engaged
-	// (splitActive excludes it): the fix job's ID doesn't resolve in
-	// m.jobs/panelMembers, so the currentReview early-return below would be
-	// skipped and scheduleDetailFollow would zero reviewScroll -- yanking
-	// the scroll position of the review the user is READING, to bootstrap a
-	// pane that isn't even rendered. Skip; splitReconcileDetail populates
-	// the pane on the next jobs refresh once the tasks-origin review closes.
-	if m.currentView == viewReview && m.reviewFromView == viewTasks {
-		return m, nil
-	}
-	// Split re-binds the fix panel to the SELECTION (the pane follows it),
-	// so a panel carried across the layout transition while bound to some
-	// other job -- legal in stacked, where an open panel tracks the
-	// full-screen review and the selection can move under it -- must not
-	// survive the engage: focused over the split pane it would submit a
-	// fix for a job the pane doesn't show. Self-guarding on the job
-	// mismatch, so a panel or pending intent for the still-selected job
-	// survives, per the no-disarm rule above.
-	m.closeFixPanelIfJobChanged()
 	if m.selectedReviewLoaded() {
 		return m, nil
 	}
@@ -723,18 +654,6 @@ func (m model) splitReconcileDetail() (model, tea.Cmd) {
 	if job.Status == storage.JobStatusQueued || job.Status == storage.JobStatusRunning {
 		if m.currentReview != nil && m.currentReview.JobID == job.ID {
 			m.paneReviewSeenNonTerminalJob = job.ID
-		}
-		// A fix panel bound to a job observed back in queued/running is
-		// bound to an attempt being replaced: submitting would start a fix
-		// against the review the rerun is about to overwrite. Worse, a
-		// FOCUSED panel keeps capturing every keystroke (handleKeyMsg's
-		// panel capture runs before any staleness guard) even though
-		// renderDetailPane now shows a status card instead of the panel.
-		// Close it -- the same decision handleRerunResultMsg makes when the
-		// rerun was initiated locally; this is the external-rerun twin,
-		// observed via the jobs refresh rather than a local confirmation.
-		if (m.reviewFixPanelOpen || m.reviewFixPanelPending) && m.fixPromptJobID == job.ID {
-			m.closeFixPanel()
 		}
 	}
 	switch job.Status {
@@ -889,27 +808,10 @@ func (m model) splitReconcileDetail() (model, tea.Cmd) {
 //     viewReview -- so a transient view (help, log, ...) exiting into a
 //     layout that changed underneath it while it was open still lands with
 //     consistent focus.
-//  3. reviewFixPanelFocused implies currentView == viewReview, in BOTH
-//     layouts. handleKeyMsg routes keys to the panel only there, and
-//     renderReviewFixPanelPaneLines renders the focused (active input)
-//     variant off the flag alone -- so a focused panel surviving a view
-//     move away from viewReview LOOKS like it is capturing input while
-//     every keystroke actually lands on the current view's keymap ('q'
-//     quits, 'a' closes the review, 'f' opens the filter modal). Two
-//     paths could previously strand that state: acceptReview's pending-'F'
-//     consume when the guarded view switch declines (a transient view was
-//     open at acceptance), and a same-row list-pane click in split (whose
-//     followSelectionChange no-ops on the unchanged selection, so
-//     closeFixPanelIfJobChanged never runs). Repairing it here covers
-//     every such path at once; the panel stays OPEN (the typed prompt is
-//     preserved), it just requires an explicit tab to re-focus once the
-//     user is back on the review.
 //
-// For view/focus, transient views themselves are left untouched; invariants
-// 1-2 only act when currentView is viewQueue or viewReview (after invariant
-// 1's repair may have turned a stale viewReview into viewQueue). Invariant 3
-// acts regardless of the current view: a focused panel is inconsistent the
-// moment currentView is anything but viewReview.
+// Transient views themselves are left untouched; both invariants only act
+// when currentView is viewQueue or viewReview (after invariant 1's repair may
+// have turned a stale viewReview into viewQueue).
 func (m model) normalizeSplitState() model {
 	if m.currentView == viewReview && m.currentReview == nil {
 		m.currentView = viewQueue
@@ -928,10 +830,6 @@ func (m model) normalizeSplitState() model {
 	if m.currentView == viewKindPrompt && m.currentReview == nil {
 		m.currentView = viewQueue
 		m.promptScroll = 0
-	}
-
-	if m.reviewFixPanelFocused && m.currentView != viewReview {
-		m.reviewFixPanelFocused = false
 	}
 
 	if m.layout != splitlayout.Split {

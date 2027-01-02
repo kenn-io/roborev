@@ -20,6 +20,7 @@ import (
 
 	"go.kenn.io/kit/textcut"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/pkg/structuredreview"
 )
 
@@ -284,6 +285,9 @@ func JobTypeForEnqueue(opts EnqueueOpts) string {
 // ReviewJob. The caller supplies uid/machineID/now so a multi-row panel
 // transaction shares one timestamp/machine id and assigns one uuid per row.
 func (db *DB) InsertJobTx(ctx context.Context, exec Execer, opts EnqueueOpts, uid, machineID uuid.UUID, now time.Time) (*ReviewJob, error) {
+	if err := validateEnqueueOptsModels(opts); err != nil {
+		return nil, err
+	}
 	reasoning := opts.Reasoning
 	if reasoning == "" {
 		reasoning = "thorough"
@@ -1046,6 +1050,9 @@ func (db *DB) CountRunningJobsByID(jobIDs []int64) (int, error) {
 func (db *DB) MarkClassifyAgentInvoked(
 	jobID int64, workerID, agent, model, cmdLine string,
 ) error {
+	if err := config.ValidateModelSpec(agent, model); err != nil {
+		return err
+	}
 	result, err := db.Exec(`
 		UPDATE review_jobs
 		SET agent = ?, model = ?, command_line = ?, agent_invoked = 1
@@ -1187,11 +1194,6 @@ func (db *DB) SaveJobSessionIDWithCLI(
 	return nil
 }
 
-// SaveJobPatch stores the generated patch for a completed fix job
-func (db *DB) SaveJobPatch(jobID int64, patch string) error {
-	return SetJobContent(context.Background(), db, jobID, jobContentPatch, patch)
-}
-
 // SaveJobTokenUsage stores a JSON blob of token consumption data, scoped to
 // the attempt that produced it. The write only lands if the row still carries
 // sessionID, so a delayed usage fetch from a prior attempt cannot stamp its
@@ -1214,31 +1216,6 @@ func (db *DB) SaveJobTokenUsage(jobID int64, sessionID, tokenUsageJSON string) e
 		tokenUsageJSON, now, jobID, sessionID,
 	)
 	return err
-}
-
-// SaveRunningJobTokenUsage persists phase usage metadata while its attempt is
-// still running. ExpectedStartedAt and workerID prevent a stale worker from
-// exposing usage metadata for a retried attempt.
-func (db *DB) SaveRunningJobTokenUsage(
-	jobID int64, workerID, expectedStartedAt, tokenUsageJSON string,
-) (bool, error) {
-	if tokenUsageJSON == "" {
-		return false, nil
-	}
-	now := time.Now().Format(time.RFC3339)
-	result, err := db.Exec(`
-		UPDATE review_jobs
-		SET token_usage = ?, updated_at = ?, synced_at = NULL
-		WHERE id = ? AND status = 'running' AND worker_id = ? AND started_at = ?
-	`, tokenUsageJSON, now, jobID, workerID, expectedStartedAt)
-	if err != nil {
-		return false, err
-	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	return rows > 0, nil
 }
 
 // TokenUsageWrite describes a guarded token-usage write for one job attempt.
@@ -1359,81 +1336,6 @@ func (db *DB) BackfillJobTokenUsageIfCurrent(w TokenUsageWrite) (bool, error) {
 		db.onUsageStored(w.JobID)
 	}
 	return rows > 0, nil
-}
-
-// CompleteFixJob atomically marks a fix job as done, stores the review,
-// and persists the patch in a single transaction. This prevents invalid
-// states where a patch is written but the job isn't done, or vice versa.
-func (db *DB) CompleteFixJob(jobID int64, agent, output, patch string) error {
-	finished := time.Now()
-	now := finished.Format(time.RFC3339)
-	machineID, _ := db.GetMachineID()
-	reviewUUID := uuid.New()
-
-	ctx := context.Background()
-	conn, err := db.Conn(ctx)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-
-	if err := BeginImmediate(ctx, conn); err != nil {
-		return err
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			if err := RollbackConn(conn); err != nil {
-				log.Printf("jobs CompleteFixJob: rollback failed: %v", err)
-			}
-		}
-	}()
-
-	// Fetch output_prefix and job_type from job (if any)
-	var outputPrefix sql.NullString
-	var jobType string
-	err = conn.QueryRowContext(ctx, `SELECT output_prefix, job_type FROM review_jobs WHERE id = ?`, jobID).Scan(&outputPrefix, &jobType)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-
-	finalOutput := output
-	if outputPrefix.Valid && outputPrefix.String != "" {
-		finalOutput = outputPrefix.String + output
-	}
-
-	// Set status=done and store the patch in the same transaction.
-	result, err := conn.ExecContext(ctx,
-		`UPDATE review_jobs SET status = 'done', finished_at = ?, updated_at = ? WHERE id = ? AND status = 'running'`,
-		PreciseTimestampAt(finished), now, jobID)
-	if err != nil {
-		return err
-	}
-
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if rows == 0 {
-		return nil // Job was canceled
-	}
-	if err := SetJobContent(ctx, conn, jobID, jobContentPatch, patch); err != nil {
-		return err
-	}
-
-	_, err = conn.ExecContext(ctx,
-		`INSERT INTO reviews (job_id, agent, output, uuid, updated_by_machine_id, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		jobID, agent, finalOutput, reviewUUID, machineID, now)
-	if err != nil {
-		return err
-	}
-
-	_, err = conn.ExecContext(ctx, "COMMIT")
-	if err != nil {
-		return err
-	}
-	committed = true
-	return nil
 }
 
 // CompleteJob marks a job as done and stores the review.
@@ -1794,49 +1696,6 @@ func (db *DB) CancelJob(jobID int64) error {
 	return nil
 }
 
-// MarkJobApplied transitions a fix job from done to applied.
-func (db *DB) MarkJobApplied(jobID int64) error {
-	now := time.Now().Format(time.RFC3339)
-	result, err := db.Exec(`
-		UPDATE review_jobs
-		SET status = 'applied', updated_at = ?
-		WHERE id = ? AND status = 'done' AND job_type = 'fix'
-	`, now, jobID)
-	if err != nil {
-		return err
-	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if rows == 0 {
-		return sql.ErrNoRows
-	}
-	return nil
-}
-
-// MarkJobRebased transitions a done fix job to the "rebased" terminal state.
-// This indicates the patch was stale and a new rebase job was triggered.
-func (db *DB) MarkJobRebased(jobID int64) error {
-	now := time.Now().Format(time.RFC3339)
-	result, err := db.Exec(`
-		UPDATE review_jobs
-		SET status = 'rebased', updated_at = ?
-		WHERE id = ? AND status = 'done' AND job_type = 'fix'
-	`, now, jobID)
-	if err != nil {
-		return err
-	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if rows == 0 {
-		return sql.ErrNoRows
-	}
-	return nil
-}
-
 type ReenqueueOpts struct {
 	Agent         string
 	Model         string
@@ -1912,17 +1771,44 @@ func (db *DB) ReenqueueJobWithRequest(
 		return 0, false, sql.ErrNoRows
 	}
 	var previousEnqueuedAt, jobType, jobStatus string
+	var curAgent, curBackupAgent, curBackupModel string
+	var budgetOrigAgent, budgetOrigBackupAgent, budgetOrigBackupModel string
 	var hasReview bool
 	if err := conn.QueryRowContext(ctx, `SELECT j.enqueued_at, j.job_type, j.status,
+		j.agent, COALESCE(j.backup_agent, ''), COALESCE(j.backup_model, ''),
+		COALESCE(j.budget_original_agent, ''), COALESCE(j.budget_original_backup_agent, ''), COALESCE(j.budget_original_backup_model, ''),
 		EXISTS(SELECT 1 FROM reviews rv WHERE rv.job_id=j.id)
 		FROM review_jobs j
-		WHERE j.id=?`, jobID).Scan(&previousEnqueuedAt, &jobType, &jobStatus, &hasReview); err != nil {
+		WHERE j.id=?`, jobID).Scan(
+		&previousEnqueuedAt, &jobType, &jobStatus,
+		&curAgent, &curBackupAgent, &curBackupModel,
+		&budgetOrigAgent, &budgetOrigBackupAgent, &budgetOrigBackupModel,
+		&hasReview,
+	); err != nil {
 		return 0, false, err
 	}
 	// Reject under the same transaction lock as deletion/reset, including direct
 	// storage callers.
 	if jobType == JobTypeCompact && jobStatus == string(JobStatusDone) && hasReview {
 		return 0, false, ErrAccountableCompactRerun
+	}
+	effectiveAgent := curAgent
+	if opts.RestorePlan || opts.Agent != "" {
+		effectiveAgent = opts.Agent
+	} else if budgetOrigAgent != "" {
+		effectiveAgent = budgetOrigAgent
+	}
+	effectiveBackupAgent, effectiveBackupModel := curBackupAgent, curBackupModel
+	if opts.RestorePlan {
+		effectiveBackupAgent, effectiveBackupModel = opts.BackupAgent, opts.BackupModel
+	} else if budgetOrigAgent != "" {
+		effectiveBackupAgent, effectiveBackupModel = budgetOrigBackupAgent, budgetOrigBackupModel
+	}
+	if err := config.ValidateModelSpec(effectiveAgent, opts.Model); err != nil {
+		return 0, false, err
+	}
+	if err := config.ValidateModelSpec(effectiveBackupAgent, effectiveBackupModel); err != nil {
+		return 0, false, err
 	}
 	// Delete any existing review for this job (for done jobs being rerun)
 	_, err = conn.ExecContext(ctx, `DELETE FROM reviews WHERE job_id = ?`, jobID)
@@ -2209,6 +2095,12 @@ func (db *DB) RetryJob(jobID int64, workerID string, maxRetries int, retryBackof
 func (db *DB) FailoverJobToTarget(ctx context.Context, jobID int64, workerID, backupAgent, backupModel, provider, snapshot string) (bool, error) {
 	if backupAgent == "" {
 		return false, nil
+	}
+	if err := config.ValidateModelSpec(backupAgent, backupModel); err != nil {
+		return false, err
+	}
+	if err := validateSnapshotModels(snapshot); err != nil {
+		return false, err
 	}
 	result, err := db.ExecContext(ctx, `
 		UPDATE review_jobs
@@ -2946,6 +2838,9 @@ func (db *DB) insertAutoDesignJob(ctx context.Context, p EnqueueOpts, status Job
 	if agentName == "" {
 		agentName = AutoDesignAgentSentinel
 	}
+	if err := config.ValidateModelSpec(agentName, p.Model); err != nil {
+		return 0, err
+	}
 	machineID, err := db.GetMachineID()
 	if err != nil {
 		return 0, fmt.Errorf("get machine ID: %w", err)
@@ -3000,6 +2895,9 @@ func (db *DB) insertAutoDesignJob(ctx context.Context, p EnqueueOpts, status Job
 // (status='running' AND worker_id=?). A stale worker whose job was canceled,
 // reclaimed, or retried will affect zero rows and receive sql.ErrNoRows.
 func (db *DB) PromoteClassifyToDesignReview(classifyJobID int64, workerID, agent, model string) error {
+	if err := config.ValidateModelSpec(agent, model); err != nil {
+		return err
+	}
 	ctx := context.Background()
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {

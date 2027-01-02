@@ -121,8 +121,7 @@ footer and apply the same rule to their commit status.
 If a required reviewer fails and the other reviewers report no findings, there
 is nothing to fix, so the panel needs a rerun. Select it in the `roborev tui`
 queue and press `r`. The old review stays open after the rerun until you close
-it with `roborev close <job_id>`. `roborev fix`, `roborev refine`, and agent
-reminders skip it.
+it with `roborev close <job_id>`. `/roborev-fix` and agent reminders skip it.
 
 When a panel uses `min_severity`, member findings below the threshold stay in
 the combined output. The threshold only decides whether the panel passes or
@@ -224,7 +223,7 @@ When a panel sets instructions:
     apply to its findings. A panel whose members all pass with no findings still
     skips synthesis.
 - Findings have no label field. Ask for labels in the `problem` text. They
-    appear as written in the review that `roborev fix` and the fix agent read.
+    appear as written in the review that the fixing agent reads.
 - The instructions are saved with the panel run when it is queued. Rerunning the
     parent review uses the saved instructions.
 - A repository panel with the same name as a global panel replaces it, including

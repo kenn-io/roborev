@@ -460,6 +460,9 @@ func (s *Server) enqueuePanelRun(ctx context.Context, in panelRunInputs) (*daemo
 		memberJobs, synthJob, err = s.db.EnqueuePanelRun(memberOpts, synthOpts)
 	}
 	if err != nil {
+		if errors.Is(err, config.ErrInvalidModelSpec) {
+			return errorJSON(http.StatusBadRequest, fmt.Sprintf("enqueue panel run: %v", err)), nil
+		}
 		return errorJSON(http.StatusInternalServerError, fmt.Sprintf("enqueue panel run: %v", err)), nil
 	}
 	if duplicate {

@@ -11,7 +11,6 @@ import (
 type Result struct {
 	CommitCreated bool
 	NewCommitSHA  string
-	EnqueueFailed bool
 	NoChanges     bool
 	OtherCommit   string
 	AgentOutput   string
@@ -46,21 +45,6 @@ func (result *Result) Response(commandLabel, fixGuidelines string) string {
 		if report := strings.TrimSpace(result.AgentOutput); report != "" {
 			response += "\n\nAgent report:\n" + report
 		}
-	}
-	return response
-}
-
-func (result *Result) BatchResponse(commandLabel, fixGuidelines string) string {
-	if result.NoChanges || strings.TrimSpace(fixGuidelines) == "" {
-		return result.Response(commandLabel, fixGuidelines)
-	}
-
-	response := fmt.Sprintf("Batch outcome recorded via %s", commandLabel)
-	if result.CommitCreated {
-		response += fmt.Sprintf(" (commit: %s)", gitrepo.ShortSHA(result.NewCommitSHA))
-	}
-	if report := strings.TrimSpace(result.AgentOutput); report != "" {
-		response += "\n\nAgent report:\n" + report
 	}
 	return response
 }

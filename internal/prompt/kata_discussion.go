@@ -115,16 +115,6 @@ func FormatKataDiscussion(analysis kata.ThreadAnalysis, doc *structuredreview.Do
 	return strings.TrimRight(b.String(), "\n")
 }
 
-// FormatKataDiscussionSection wraps formatted Kata discussion text under a
-// standalone markdown heading for fix and planning prompts.
-func FormatKataDiscussionSection(discussion string) string {
-	discussion = strings.TrimSpace(discussion)
-	if discussion == "" {
-		return ""
-	}
-	return "## Kata Finding Discussions\n\n" + discussion + "\n\n"
-}
-
 func sanitizePromptLabel(s string) string {
 	s = strings.TrimSpace(s)
 	if s == "" {

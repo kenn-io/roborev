@@ -68,7 +68,7 @@ const (
 	JobTypeTask       = "task"        // Run/analyze/design/custom prompt
 	JobTypeInsights   = "insights"    // Historical review insights analysis
 	JobTypeCompact    = "compact"     // Consolidated review verification
-	JobTypeFix        = "fix"         // Background fix using worktree
+	JobTypeFix        = "fix"         // Background fix saved by an older release; never created or run
 	JobTypeClassify   = "classify"    // Routing classifier that decides whether to enqueue a design review
 	JobTypeSynthesis  = "synthesis"   // Panel synthesis job: produces the canonical review from member reviews
 )
@@ -304,7 +304,11 @@ func (j ReviewJob) IsGoalReviewJob() bool {
 	return j.JobType == JobTypeGoalReview
 }
 
-// IsFixJob returns true if this is a background fix job.
+// FixJobRemovedMessage explains why a fix job saved by an older release cannot run.
+const FixJobRemovedMessage = "background fix jobs were removed; use the roborev-fix skill in your agent session"
+
+// IsFixJob returns true if this is a background fix job saved by an older
+// release. Current releases show these jobs but never create or run them.
 func (j ReviewJob) IsFixJob() bool {
 	return j.JobType == JobTypeFix
 }

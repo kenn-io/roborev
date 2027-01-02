@@ -67,7 +67,7 @@ func TestCLIUseLeavesOutputAndExitUnchanged(t *testing.T) {
 	entered := make(chan struct{}, 1)
 	mode := atomic.Value{}
 	mode.Store("hang")
-	md, rec := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{}, func(w http.ResponseWriter, _ *http.Request) {
+	md, rec := clitest.NewCLIUseDaemon(t, clitest.MockDaemonHooks{}, func(w http.ResponseWriter, _ *http.Request) {
 		if mode.Load() == "404" {
 			http.NotFound(w, nil)
 			return
@@ -180,7 +180,7 @@ func TestCLIUseReportsAppOpenedAfterDaemonCommand(t *testing.T) {
 			assert := assert.New(t)
 			clitest.ResetCLIUse(t)
 			stubStatusWebRuntime(t)
-			md, rec := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{}, nil)
+			md, rec := clitest.NewCLIUseDaemon(t, clitest.MockDaemonHooks{}, nil)
 
 			run := runCLI(t, append(tc.args, "--server", md.Server.URL)...)
 			require.NoError(t, run.Err)
@@ -205,7 +205,7 @@ func TestCLIUseCommandSet(t *testing.T) {
 	assert := assert.New(t)
 	want := []string{
 		"roborev review", "roborev wait", "roborev status", "roborev doctor", "roborev show", "roborev list", "roborev search",
-		"roborev comment", "roborev respond", "roborev close", "roborev cancel", "roborev fix", "roborev refine",
+		"roborev comment", "roborev respond", "roborev close", "roborev cancel",
 		"roborev run", "roborev prompt", "roborev analyze", "roborev compact", "roborev insights", "roborev summary",
 		"roborev cost", "roborev stream", "roborev snooze", "roborev pause", "roborev unpause",
 		"roborev export reviews", "roborev export ci-metrics", "roborev export ci-costs", "roborev sync now",
@@ -260,8 +260,8 @@ func TestCLIUseCommandSet(t *testing.T) {
 
 	t.Run("post-commit reports agent activity", func(t *testing.T) {
 		clitest.ResetCLIUse(t)
-		md, rec := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{
-			OnEnqueue: func(w http.ResponseWriter, _ *http.Request, _ *clitest.MockRefineState) bool {
+		md, rec := clitest.NewCLIUseDaemon(t, clitest.MockDaemonHooks{
+			OnEnqueue: func(w http.ResponseWriter, _ *http.Request, _ *clitest.MockDaemonState) bool {
 				clitest.RespondJSON(w, http.StatusCreated, storage.ReviewJob{ID: 1, GitRef: "abc123", Agent: "test"})
 				return true
 			},
@@ -283,7 +283,7 @@ func TestCLIUseSkipsWhenTelemetryOff(t *testing.T) {
 	clitest.ResetCLIUse(t)
 	stubStatusWebRuntime(t)
 	session.CLITelemetryEnabled = func() bool { return false }
-	md, rec := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{}, nil)
+	md, rec := clitest.NewCLIUseDaemon(t, clitest.MockDaemonHooks{}, nil)
 
 	run := runCLI(t, "status", "--server", md.Server.URL)
 	require.NoError(t, run.Err)
@@ -317,7 +317,7 @@ func TestCLIUseReportsOnDaemonSuccessNotExit(t *testing.T) {
 
 	t.Run("local review sends nothing", func(t *testing.T) {
 		clitest.ResetCLIUse(t)
-		md, rec := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{}, nil)
+		md, rec := clitest.NewCLIUseDaemon(t, clitest.MockDaemonHooks{}, nil)
 		repo := clitest.NewGitRepo(t)
 		repo.CommitFile("file.txt", "content", "initial commit")
 
@@ -329,8 +329,8 @@ func TestCLIUseReportsOnDaemonSuccessNotExit(t *testing.T) {
 	t.Run("status with a failing status route sends nothing", func(t *testing.T) {
 		clitest.ResetCLIUse(t)
 		stubStatusWebRuntime(t)
-		md, rec := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{
-			OnStatus: func(w http.ResponseWriter, _ *http.Request, _ *clitest.MockRefineState) bool {
+		md, rec := clitest.NewCLIUseDaemon(t, clitest.MockDaemonHooks{
+			OnStatus: func(w http.ResponseWriter, _ *http.Request, _ *clitest.MockDaemonState) bool {
 				http.Error(w, "boom", http.StatusInternalServerError)
 				return true
 			},
@@ -345,8 +345,8 @@ func TestCLIUseReportsOnDaemonSuccessNotExit(t *testing.T) {
 	t.Run("list with a failing jobs route sends nothing", func(t *testing.T) {
 		assert := assert.New(t)
 		clitest.ResetCLIUse(t)
-		md, rec := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{
-			OnGetJobs: func(w http.ResponseWriter, _ *http.Request, _ *clitest.MockRefineState) bool {
+		md, rec := clitest.NewCLIUseDaemon(t, clitest.MockDaemonHooks{
+			OnGetJobs: func(w http.ResponseWriter, _ *http.Request, _ *clitest.MockDaemonState) bool {
 				http.Error(w, "boom", http.StatusInternalServerError)
 				return true
 			},
@@ -365,7 +365,7 @@ func TestCLIUseReportsOnDaemonSuccessNotExit(t *testing.T) {
 func TestCLIUseOncePerProcess(t *testing.T) {
 	clitest.ResetCLIUse(t)
 	stubStatusWebRuntime(t)
-	md, rec := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{}, nil)
+	md, rec := clitest.NewCLIUseDaemon(t, clitest.MockDaemonHooks{}, nil)
 
 	run := runCLI(t, "status", "--server", md.Server.URL)
 	require.NoError(t, run.Err)
@@ -413,8 +413,8 @@ func TestCLIUseRecoveryShutdownDoesNotCount(t *testing.T) {
 		assert := assert.New(t)
 		clitest.ResetCLIUse(t)
 		stubStatusWebRuntime(t)
-		mdA, recA := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{
-			OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
+		mdA, recA := clitest.NewCLIUseDaemon(t, clitest.MockDaemonHooks{
+			OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockDaemonState) bool {
 				if r.URL.Path == "/api/shutdown" {
 					w.WriteHeader(http.StatusOK)
 					return true
@@ -422,7 +422,7 @@ func TestCLIUseRecoveryShutdownDoesNotCount(t *testing.T) {
 				return false
 			},
 		}, nil)
-		mdB, recB := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{}, nil)
+		mdB, recB := clitest.NewCLIUseDaemon(t, clitest.MockDaemonHooks{}, nil)
 		epA, err := daemonapi.ParseEndpoint(mdA.Server.URL)
 		require.NoError(t, err)
 
@@ -455,7 +455,7 @@ func TestCLIUseRecoveryShutdownDoesNotCount(t *testing.T) {
 
 func TestCLIUseReportsAgentActivityForSkillMarkedCommands(t *testing.T) {
 	clitest.ResetCLIUse(t)
-	md, rec := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{}, nil)
+	md, rec := clitest.NewCLIUseDaemon(t, clitest.MockDaemonHooks{}, nil)
 	md.State.Mu.Lock()
 	md.State.Jobs[1] = &storage.ReviewJob{ID: 1, GitRef: "abc123", Agent: "test", Status: storage.JobStatusDone}
 	md.State.Reviews["abc123"] = &storage.Review{ID: 1, JobID: 1, Agent: "test", Output: "No issues found."}
@@ -572,7 +572,7 @@ func TestMCPActivity(t *testing.T) {
 
 func TestCoreActionCloseOutputStream(t *testing.T) {
 	clitest.ResetCLIUse(t)
-	md, rec := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{}, nil)
+	md, rec := clitest.NewCLIUseDaemon(t, clitest.MockDaemonHooks{}, nil)
 	ep := clitest.MustParseEndpoint(t, md.Server.URL)
 	session.CLIUseEndpoint.Store(&ep)
 	stdout, stderr := clitest.CaptureStdoutStderr(t, func() {
@@ -596,7 +596,7 @@ func TestCoreActionDefaultOutputStreams(t *testing.T) {
 	for _, stdoutTerminal := range []bool{false, true} {
 		t.Run(strconv.FormatBool(stdoutTerminal), func(t *testing.T) {
 			clitest.ResetCLIUse(t)
-			md, rec := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{}, nil)
+			md, rec := clitest.NewCLIUseDaemon(t, clitest.MockDaemonHooks{}, nil)
 			job := &storage.ReviewJob{ID: 1, JobType: storage.JobTypeCompact}
 			md.State.Reviews["abc123"] = &storage.Review{ID: 1, JobID: 1, Output: "Consolidated findings", VerdictBool: new(1), Job: job}
 			ep := clitest.MustParseEndpoint(t, md.Server.URL)
@@ -628,7 +628,7 @@ func TestCoreActionRemoteLocalFallback(t *testing.T) {
 	for _, mode := range []string{"running", "missing", "timeout", "opt-out", "skill", "redirected", "latest observed"} {
 		t.Run(mode, func(t *testing.T) {
 			clitest.ResetCLIUse(t)
-			md, rec := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{}, nil)
+			md, rec := clitest.NewCLIUseDaemon(t, clitest.MockDaemonHooks{}, nil)
 			lifecycle.ParsedServerEndpoint = &daemonapi.DaemonEndpoint{Network: "https", Address: "remote.example.com"}
 			session.CLITelemetryEnabled = func() bool { return mode != "opt-out" }
 			session.FromSkill = mode == "skill"
@@ -650,7 +650,7 @@ func TestCoreActionRemoteLocalFallback(t *testing.T) {
 			session.CLIOutputIsTerminal = func(w io.Writer) bool { return mode != "redirected" && w == out }
 			if mode == "latest observed" {
 				session.CLIUsePost = func(context.Context, *http.Client, string, string) {}
-				second, secondPosts := clitest.NewCLIUseDaemon(t, clitest.MockRefineHooks{}, nil)
+				second, secondPosts := clitest.NewCLIUseDaemon(t, clitest.MockDaemonHooks{}, nil)
 				for _, server := range []string{md.Server.URL, second.Server.URL} {
 					session.ObserveCLIUse(clitest.MustParseEndpoint(t, server), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/jobs", nil), &http.Response{StatusCode: http.StatusOK})
 				}

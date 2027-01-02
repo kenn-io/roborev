@@ -652,42 +652,6 @@ func (s *Server) findReviewIssue(ctx context.Context, apiClient *kata.APIClient,
 	return res, nil
 }
 
-// fetchKataDiscussionForPrompt performs a best-effort, strictly read-only Kata
-// discussion lookup for background fix jobs. CI reviews and disabled Kata
-// connections return "".
-func (s *Server) fetchKataDiscussionForPrompt(ctx context.Context, job *storage.ReviewJob, review *storage.Review) string {
-	if job == nil || review == nil || job.IsCIReview() || review.UUID == nil || review.Verdict() != "F" {
-		return ""
-	}
-	if s.configWatcher == nil || s.configWatcher.Config() == nil || !s.configWatcher.Config().Integrations.Kata.Enabled {
-		return ""
-	}
-	doc, ok := decodeReviewDocument(review)
-	if !ok || len(doc.Findings) == 0 {
-		return ""
-	}
-	apiClient, _, err := s.kataAPIClient(effectiveJobWorkdir(job))
-	if err != nil {
-		log.Printf("fix job for parent %d: kata client unavailable: %v", job.ID, err)
-		return ""
-	}
-	if _, err := apiClient.EnsurePublicationSchema(ctx); err != nil {
-		log.Printf("fix job for parent %d: kata discussion skipped: %v", job.ID, err)
-		return ""
-	}
-	lookup, err := s.findIssueForReview(ctx, apiClient, job.ID, review)
-	if err != nil {
-		log.Printf("fix job for parent %d: kata discussion lookup failed: %v", job.ID, err)
-		return ""
-	}
-	if lookup.shown == nil {
-		return ""
-	}
-	truncated := lookup.shown.CommentsTruncated != nil && *lookup.shown.CommentsTruncated
-	analysis := kata.AnalyzeThread(*review.UUID, len(doc.Findings), lookup.shown.Issue, lookup.shown.Comments, truncated)
-	return prompt.FormatKataDiscussion(analysis, doc)
-}
-
 func buildDiscussionResponse(
 	jobID int64,
 	review *storage.Review,

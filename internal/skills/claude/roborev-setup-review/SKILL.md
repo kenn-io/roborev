@@ -162,6 +162,7 @@ This mapping is for you, not the user. Use only what the conversation needs.
 | Reviews on request | `[review] default_panel`, or `--type` and `--panel` |
 | Reviews on pull requests | `[ci] panel`; see <https://roborev.io/docs/advanced/subagent-review-panels/#ci-panels> |
 | Keep CI reviewers away from host files and logins | Global `[ci] sandbox_reviews = true` in `~/.roborev/config.toml` (default `false`; no repo override). Codex reviewers and synthesis run in the checker's sandbox; a review that cannot be sandboxed fails, and one on another agent moves to its Codex backup or fails. Needs Linux on amd64 with nono. See <https://roborev.io/docs/integrations/github/#sandboxing-ci-reviews> |
+| Control how long raw job logs stay on disk | Global `job_log_retention_days` in `~/.roborev/config.toml` (default `30`; `0` keeps logs forever). |
 | Verify CI findings before posting | `[ci] check = true`, off by default; Codex checks findings in a sandbox and keeps the original review if checking fails. Global `[ci] check_model` and `check_reasoning` select its model and effort. |
 | PR reviews only after a draft is marked ready | Ask whether draft PRs should be skipped. For the daemon poller, global `[ci] skip_drafts = true` in `~/.roborev/config.toml` (default `false`; no repo override). Ready PRs become eligible next poll without a push, under normal throttle, quiet-hours, and dedup rules. Active reviews are not canceled. |
 | Finish PR reviews after the PR merges | Global `[ci] complete_merged_reviews = true` in `~/.roborev/config.toml` (default `false`; no repo override). Unfinished reviews and retries finish on the commit they started with; pushes not picked up before the merge are not reviewed. Reviews of closed, unmerged PRs are still canceled. See <https://roborev.io/docs/integrations/github/#reviews-of-merged-prs> |
@@ -245,7 +246,7 @@ Rules that matter:
 - Type names start with a lowercase letter, use lowercase letters, digits,
     and hyphens, and are at most 64 characters. These names are reserved:
     `default`, `review`, `general`, `security`, `design`, `lookahead`,
-    `test-value`, `goal`, `fix`, `refine`, and `classify`.
+    `test-value`, `goal`, `fix`, and `classify`.
 - Keep rubrics and sources outside the snapshot directory (`.roborev/` by
     default). It is ignored by Git, and `roborev init` refuses to run while
     tracked files sit under it. Use a committed directory such as
@@ -291,7 +292,7 @@ Rules that matter:
 - When the material is not code, say so in `review_guidelines` so every
     reviewer reads it that way, and in each rubric so trial reviews read it
     that way before the guidelines take effect.
-- `fix` and `refine` are writable, code-framed workflows. For non-code
+- `/roborev-fix` and `/roborev-refine` are code-framed workflows. For non-code
     material, the user or a writing agent corrects findings. Say so before the
     user turns on the Agent Hook, which hands findings to `/roborev-fix`.
 - Local reviews read custom types, panels, hook settings, and rubrics from the
@@ -647,6 +648,6 @@ Finish with a short summary:
 | "I'll pick the agent I know best" | Keep the agent they run, or ask among the agents that support custom types. |
 | "The reviewer can look that up online" | Reviewers read only the repository and their prompt. Commit the source text. |
 | "Rubrics can live under `.roborev/`" | That directory is ignored and blocks `roborev init`. |
-| "`roborev fix` can apply the findings" | Fix and refine are code-framed. Prose is corrected by the user or a writing agent. |
+| "`/roborev-fix` can apply the findings" | It is code-framed. Prose is corrected by the user or a writing agent. |
 | "They said it sounds good" | Approval covers what you showed. Show the files before writing them. |
 | "The source is missing, so return `unable_to_review`" | That counts as an agent failure. Report a finding that names the missing source. |

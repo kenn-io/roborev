@@ -37,14 +37,12 @@ wait_until() {
     done
 }
 
-# --- Ensure tasks are disabled (default for most users) ---
 # This script runs inside a Docker container with an ephemeral
 # ROBOREV_DATA_DIR, so --global only affects the container's config.
 if [[ -z "${ROBOREV_DATA_DIR:-}" ]]; then
     echo "ERROR: ROBOREV_DATA_DIR must be set (this script runs inside Docker)"
     exit 1
 fi
-roborev config set advanced.tasks_enabled false --global
 roborev config set web.listen "127.0.0.1:7374" --global
 
 # --- Start tmux session (large enough for the split-screen hero) ---

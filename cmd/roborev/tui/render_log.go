@@ -264,11 +264,7 @@ func formatHelpLine(key, desc string) string {
 	return fmt.Sprintf("  %-14s %s", key, desc)
 }
 
-func disabledHelpLine(key, desc string) string {
-	return statusStyle.Render(formatHelpLine(key, desc+" (disabled)"))
-}
-
-func helpLines(tasksEnabled, noQuit bool) []string {
+func helpLines(noQuit bool) []string {
 	shortcuts := []struct {
 		group string
 		keys  []struct{ key, desc string }
@@ -320,7 +316,6 @@ func helpLines(tasksEnabled, noQuit bool) []string {
 				{"y", "Copy review to clipboard"},
 				{"e", "Expand or collapse hidden findings"},
 				{"m", "View commit message"},
-				{"F", "Trigger fix (opens inline panel)"},
 				{"esc/q", "Back to queue"},
 				{"esc", "Back to list (split)"},
 			},
@@ -350,20 +345,6 @@ func helpLines(tasksEnabled, noQuit bool) []string {
 			},
 		},
 		{
-			group: "Tasks View",
-			keys: []struct{ key, desc string }{
-				{"↑/↓", "Navigate fix jobs"},
-				{"u/d, PgUp/PgDn", "Page through fix jobs"},
-				{"g/gg/Home, G/End", "Jump to first / last fix job"},
-				{"A", "Apply patch from completed fix"},
-				{"R", "Re-trigger fix (rebase)"},
-				{"l", "View agent log"},
-				{"x", "Cancel running/queued fix job"},
-				{"o", "Column options (order, borders)"},
-				{"esc/T", "Back to queue"},
-			},
-		},
-		{
 			group: "General",
 			keys: func() []struct{ key, desc string } {
 				keys := []struct{ key, desc string }{
@@ -386,31 +367,8 @@ func helpLines(tasksEnabled, noQuit bool) []string {
 	var lines []string
 	for i, g := range shortcuts {
 		lines = append(lines, "\x00group:"+g.group)
-		if g.group == "Tasks View" && !tasksEnabled {
-			lines = append(lines, statusStyle.Render("  advanced.tasks_enabled = false"))
-			for _, k := range g.keys {
-				lines = append(lines, disabledHelpLine(k.key, k.desc))
-			}
-			if i < len(shortcuts)-1 {
-				lines = append(lines, "")
-			}
-			continue
-		}
 		for _, k := range g.keys {
-			if g.group == "Review View" && k.key == "F" && !tasksEnabled {
-				lines = append(lines, disabledHelpLine(k.key, k.desc))
-				continue
-			}
 			lines = append(lines, formatHelpLine(k.key, k.desc))
-		}
-		if g.group == "Actions" {
-			if tasksEnabled {
-				lines = append(lines, formatHelpLine("F", "Trigger fix for selected review"))
-				lines = append(lines, formatHelpLine("T", "Open Tasks view"))
-			} else {
-				lines = append(lines, disabledHelpLine("F", "Trigger fix for selected review"))
-				lines = append(lines, disabledHelpLine("T", "Open Tasks view"))
-			}
 		}
 		if i < len(shortcuts)-1 {
 			lines = append(lines, "")
@@ -422,7 +380,7 @@ func helpLines(tasksEnabled, noQuit bool) []string {
 func (m model) helpMaxScroll() int {
 	reservedLines := 3 // title + blank + help hint
 	visibleLines := max(m.height-reservedLines, 5)
-	maxScroll := len(helpLines(m.tasksWorkflowEnabled(), m.noQuit)) - visibleLines
+	maxScroll := len(helpLines(m.noQuit)) - visibleLines
 	if maxScroll < 0 {
 		return 0
 	}
@@ -435,7 +393,7 @@ func (m model) renderHelpView() string {
 	b.WriteString(titleStyle.Render("Keyboard Shortcuts"))
 	b.WriteString("\x1b[K\n\x1b[K\n")
 
-	allLines := helpLines(m.tasksWorkflowEnabled(), m.noQuit)
+	allLines := helpLines(m.noQuit)
 
 	// Calculate visible area: title(1) + blank(1) + help(1)
 	reservedLines := 3

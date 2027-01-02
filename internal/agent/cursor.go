@@ -13,7 +13,7 @@ import (
 var cursorDriver = &cliDriver{
 	name:           "cursor",
 	defaultCommand: "agent",
-	commandLine: func(a *cliAgent, agentic, _ bool) string {
+	commandLine: func(a *cliAgent, agentic bool) string {
 		return a.Command + " " + strings.Join(cursorBuildArgs(a, agentic), " ")
 	},
 	review: cursorReview,

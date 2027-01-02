@@ -188,23 +188,9 @@ type GetHealthResponse = HealthStatus
 
 type GetHealthErrorResponse = ErrorModel
 
-type MarkJobAppliedResponse = JobStatusOutputBody
-
-type MarkJobAppliedErrorResponse = ErrorModel
-
 type CancelJobResponse = CancelJobOutputBody
 
 type CancelJobErrorResponse = ErrorModel
-
-type CreateFixJobResponse = ReviewJob
-
-type CreateFixJobErrorResponse = ErrorResponse
-
-type CreateFixJobErrorResponseJSON = ErrorResponse
-
-type CreateFixJobErrorResponseJSON500 = ErrorResponse
-
-type CreateFixJobErrorResponseJSON503 = ErrorResponse
 
 type GetJobInvocationsResponse = JobInvocationsOutputBody
 
@@ -213,12 +199,6 @@ type GetJobInvocationsErrorResponse = ErrorModel
 type GetJobLogErrorResponse = ErrorModel
 
 type GetJobOutputErrorResponse = ErrorModel
-
-type GetJobPatchErrorResponse = ErrorModel
-
-type MarkJobRebasedResponse = JobStatusOutputBody
-
-type MarkJobRebasedErrorResponse = ErrorModel
 
 type RerunJobResponse = RerunJobOutputBody
 
@@ -269,6 +249,10 @@ type ScanTokenUsageErrorResponse = ErrorModel
 type BackfillVerdictsResponse = BackfillVerdictsOutputBody
 
 type BackfillVerdictsErrorResponse = ErrorModel
+
+type GetPanelCommentResponse = PanelCommentOutputBody
+
+type GetPanelCommentErrorResponse = ErrorModel
 
 type EnqueueSuppliedPanelResponse = PanelEnqueueResponse
 
@@ -684,31 +668,12 @@ type GetHealthResp struct {
 	ApplicationProblemPlusJSONDefault *GetHealthErrorResponse
 }
 
-type MarkJobAppliedResp struct {
-	HTTPResponse                      *http.Response
-	Body                              []byte
-	StatusCode                        int
-	JSON200                           *MarkJobAppliedResponse
-	ApplicationProblemPlusJSONDefault *MarkJobAppliedErrorResponse
-}
-
 type CancelJobResp struct {
 	HTTPResponse                      *http.Response
 	Body                              []byte
 	StatusCode                        int
 	JSON200                           *CancelJobResponse
 	ApplicationProblemPlusJSONDefault *CancelJobErrorResponse
-}
-
-type CreateFixJobResp struct {
-	HTTPResponse *http.Response
-	Body         []byte
-	StatusCode   int
-	JSON201      *CreateFixJobResponse
-	JSON400      *CreateFixJobErrorResponse
-	JSON404      *CreateFixJobErrorResponseJSON
-	JSON500      *CreateFixJobErrorResponseJSON500
-	JSON503      *CreateFixJobErrorResponseJSON503
 }
 
 type GetJobInvocationsResp struct {
@@ -731,21 +696,6 @@ type GetJobOutputResp struct {
 	Body                              []byte
 	StatusCode                        int
 	ApplicationProblemPlusJSONDefault *GetJobOutputErrorResponse
-}
-
-type GetJobPatchResp struct {
-	HTTPResponse                      *http.Response
-	Body                              []byte
-	StatusCode                        int
-	ApplicationProblemPlusJSONDefault *GetJobPatchErrorResponse
-}
-
-type MarkJobRebasedResp struct {
-	HTTPResponse                      *http.Response
-	Body                              []byte
-	StatusCode                        int
-	JSON200                           *MarkJobRebasedResponse
-	ApplicationProblemPlusJSONDefault *MarkJobRebasedErrorResponse
 }
 
 type RerunJobResp struct {
@@ -849,6 +799,14 @@ type BackfillVerdictsResp struct {
 	StatusCode                        int
 	JSON200                           *BackfillVerdictsResponse
 	ApplicationProblemPlusJSONDefault *BackfillVerdictsErrorResponse
+}
+
+type GetPanelCommentResp struct {
+	HTTPResponse                      *http.Response
+	Body                              []byte
+	StatusCode                        int
+	JSON200                           *GetPanelCommentResponse
+	ApplicationProblemPlusJSONDefault *GetPanelCommentErrorResponse
 }
 
 type EnqueueSuppliedPanelResp struct {
@@ -1536,44 +1494,12 @@ func (c *RawClient) GetHealthRaw(ctx context.Context, reqEditors ...runtime.Requ
 	return c.doer.Do(ctx, req)
 }
 
-func (c *RawClient) MarkJobAppliedRaw(ctx context.Context, options *MarkJobAppliedRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
-	if options == nil {
-		options = &MarkJobAppliedRequestOptions{}
-	}
-	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
-		RequestURL:  c.apiClient.GetBaseURL() + "/api/job/applied",
-		Method:      "POST",
-		Options:     options,
-		ContentType: "application/json",
-	}, reqEditors...)
-	if err != nil {
-		return nil, fmt.Errorf("error creating request: %w", err)
-	}
-	return c.doer.Do(ctx, req)
-}
-
 func (c *RawClient) CancelJobRaw(ctx context.Context, options *CancelJobRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
 	if options == nil {
 		options = &CancelJobRequestOptions{}
 	}
 	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
 		RequestURL:  c.apiClient.GetBaseURL() + "/api/job/cancel",
-		Method:      "POST",
-		Options:     options,
-		ContentType: "application/json",
-	}, reqEditors...)
-	if err != nil {
-		return nil, fmt.Errorf("error creating request: %w", err)
-	}
-	return c.doer.Do(ctx, req)
-}
-
-func (c *RawClient) CreateFixJobRaw(ctx context.Context, options *CreateFixJobRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
-	if options == nil {
-		options = &CreateFixJobRequestOptions{}
-	}
-	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
-		RequestURL:  c.apiClient.GetBaseURL() + "/api/job/fix",
 		Method:      "POST",
 		Options:     options,
 		ContentType: "application/json",
@@ -1622,37 +1548,6 @@ func (c *RawClient) GetJobOutputRaw(ctx context.Context, options *GetJobOutputRe
 		RequestURL: c.apiClient.GetBaseURL() + "/api/job/output",
 		Method:     "GET",
 		Options:    options,
-	}, reqEditors...)
-	if err != nil {
-		return nil, fmt.Errorf("error creating request: %w", err)
-	}
-	return c.doer.Do(ctx, req)
-}
-
-func (c *RawClient) GetJobPatchRaw(ctx context.Context, options *GetJobPatchRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
-	if options == nil {
-		options = &GetJobPatchRequestOptions{}
-	}
-	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
-		RequestURL: c.apiClient.GetBaseURL() + "/api/job/patch",
-		Method:     "GET",
-		Options:    options,
-	}, reqEditors...)
-	if err != nil {
-		return nil, fmt.Errorf("error creating request: %w", err)
-	}
-	return c.doer.Do(ctx, req)
-}
-
-func (c *RawClient) MarkJobRebasedRaw(ctx context.Context, options *MarkJobRebasedRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
-	if options == nil {
-		options = &MarkJobRebasedRequestOptions{}
-	}
-	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
-		RequestURL:  c.apiClient.GetBaseURL() + "/api/job/rebased",
-		Method:      "POST",
-		Options:     options,
-		ContentType: "application/json",
 	}, reqEditors...)
 	if err != nil {
 		return nil, fmt.Errorf("error creating request: %w", err)
@@ -1855,6 +1750,21 @@ func (c *RawClient) BackfillVerdictsRaw(ctx context.Context, reqEditors ...runti
 	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
 		RequestURL: c.apiClient.GetBaseURL() + "/api/maintenance/verdicts/backfill",
 		Method:     "POST",
+	}, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	return c.doer.Do(ctx, req)
+}
+
+func (c *RawClient) GetPanelCommentRaw(ctx context.Context, options *GetPanelCommentRequestOptions, reqEditors ...runtime.RequestEditorFn) (*http.Response, error) {
+	if options == nil {
+		options = &GetPanelCommentRequestOptions{}
+	}
+	req, err := c.apiClient.CreateRequest(ctx, runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/panel/comment",
+		Method:     "GET",
+		Options:    options,
 	}, reqEditors...)
 	if err != nil {
 		return nil, fmt.Errorf("error creating request: %w", err)

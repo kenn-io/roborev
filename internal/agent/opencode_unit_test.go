@@ -3,6 +3,9 @@ package agent
 import (
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -43,6 +46,40 @@ func TestOpenCodeModelFlag(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOpenCodeReadOnlyVsAgenticArgs(t *testing.T) {
+	t.Parallel()
+	ro := NewOpenCodeAgent("opencode")
+	assert.Contains(t, ro.CommandLine(), "--agent plan")
+
+	agentic := NewOpenCodeAgent("opencode").WithAgentic(true)
+	assert.NotContains(t, agentic.CommandLine(), "--agent plan")
+}
+
+func TestOpenCodeReviewPassesPlanFlagWhenNotAgentic(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fixture")
+	}
+	argsFile := filepath.Join(t.TempDir(), "args.txt")
+	script := filepath.Join(t.TempDir(), "fake-opencode.sh")
+	body := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + argsFile + "\nprintf '{\"type\":\"text\",\"part\":{\"type\":\"text\",\"text\":\"ok\"}}\\n'\n"
+	require.NoError(t, os.WriteFile(script, []byte(body), 0o700))
+
+	repo := t.TempDir()
+	out, err := NewOpenCodeAgent(script).Review(t.Context(), repo, "HEAD", "review prompt", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "ok", out)
+	gotArgs, err := os.ReadFile(argsFile)
+	require.NoError(t, err)
+	assert.Contains(t, string(gotArgs), "--agent\nplan\n")
+
+	out, err = NewOpenCodeAgent(script).WithAgentic(true).Review(t.Context(), repo, "HEAD", "fix prompt", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "ok", out)
+	gotArgs, err = os.ReadFile(argsFile)
+	require.NoError(t, err)
+	assert.NotContains(t, string(gotArgs), "--agent\nplan\n")
 }
 
 func TestParseOpenCodeJSON(t *testing.T) {

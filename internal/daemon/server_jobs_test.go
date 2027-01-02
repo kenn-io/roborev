@@ -25,11 +25,11 @@ import (
 	"go.kenn.io/roborev/internal/daemon/jobtest"
 	"go.kenn.io/roborev/internal/daemonapi"
 	gitpkg "go.kenn.io/roborev/internal/git"
-	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/storage/cistore"
 	"go.kenn.io/roborev/internal/storage/listing"
 	"go.kenn.io/roborev/internal/storage/pgsync"
+	"go.kenn.io/roborev/internal/storage/storagetest"
 	"go.kenn.io/roborev/internal/testenv"
 	"go.kenn.io/roborev/internal/testutil"
 	roborevclient "go.kenn.io/roborev/pkg/client"
@@ -2306,15 +2306,6 @@ func TestListJobsOmitPrompt(t *testing.T) {
 		DiffContent: diff,
 	})
 	require.NoError(t, err)
-	plannedJob, err := db.EnqueueJob(storage.EnqueueOpts{
-		RepoID:  repo.ID,
-		GitRef:  "planned-ref",
-		Agent:   "test",
-		Prompt:  prompt.EncodeFixPlan("planning context", "implementation prompt"),
-		JobType: storage.JobTypeFix,
-	})
-	require.NoError(t, err)
-
 	ts := httptest.NewServer(server.httpServer.Handler)
 	t.Cleanup(ts.Close)
 	client, err := roborevclient.NewWithHTTPClient(ts.URL, ts.Client())
@@ -2347,27 +2338,21 @@ func TestListJobsOmitPrompt(t *testing.T) {
 
 	t.Run("default includes prompt", func(t *testing.T) {
 		jobs := listJobs(t, &daemonclient.ListJobsQuery{Repo: repoFilter})
-		require.Len(t, jobs, 3)
+		require.Len(t, jobs, 2)
 		done := jobByID(t, jobs, doneJob.ID)
 		require.NotNil(t, done.Prompt)
 		assert.Equal("a very large stored prompt", *done.Prompt)
-		planned := jobByID(t, jobs, plannedJob.ID)
-		require.NotNil(t, planned.Prompt)
-		assert.Equal("## Planning Prompt\n\nplanning context\n\n## Implementation Prompt\n\nimplementation prompt", *planned.Prompt)
 	})
 
 	t.Run("omit_prompt=true strips terminal jobs, keeps queued", func(t *testing.T) {
 		jobs := listJobs(t, &daemonclient.ListJobsQuery{Repo: repoFilter, OmitPrompt: &omit})
-		require.Len(t, jobs, 3)
+		require.Len(t, jobs, 2)
 		done := jobByID(t, jobs, doneJob.ID)
 		assert.Nil(done.Prompt)
 		assert.Nil(done.DiffContent)
 		queued := jobByID(t, jobs, queuedJob.ID)
 		require.NotNil(t, queued.Prompt)
 		assert.Equal("a queued prompt", *queued.Prompt)
-		planned := jobByID(t, jobs, plannedJob.ID)
-		require.NotNil(t, planned.Prompt)
-		assert.Equal("## Planning Prompt\n\nplanning context\n\n## Implementation Prompt\n\nimplementation prompt", *planned.Prompt)
 	})
 
 	t.Run("omit_prompt=true strips prompt on terminal single-job lookup", func(t *testing.T) {
@@ -2382,13 +2367,6 @@ func TestListJobsOmitPrompt(t *testing.T) {
 		require.Len(t, jobs, 1)
 		require.NotNil(t, jobs[0].Prompt)
 		assert.Equal("a queued prompt", *jobs[0].Prompt)
-	})
-
-	t.Run("single-job lookup renders planned prompt", func(t *testing.T) {
-		jobs := listJobs(t, &daemonclient.ListJobsQuery{ID: &plannedJob.ID})
-		require.Len(t, jobs, 1)
-		require.NotNil(t, jobs[0].Prompt)
-		assert.Equal("## Planning Prompt\n\nplanning context\n\n## Implementation Prompt\n\nimplementation prompt", *jobs[0].Prompt)
 	})
 }
 
@@ -2586,4 +2564,39 @@ func TestListJobsReplacesInvalidUTF8(t *testing.T) {
 	resp := fetchJobs(t, server, "")
 	require.Len(t, resp.Jobs, 1)
 	assert.Equal(t, "binary �� tail", resp.Jobs[0].Prompt)
+}
+
+// A rerun deletes a job's saved result, and an old fix job can never produce a
+// new one.
+func TestRerunKeepsOldFixJobResult(t *testing.T) {
+	server, db, tmpDir := newTestServer(t)
+	repo, err := db.GetOrCreateRepo(tmpDir)
+	require.NoError(t, err)
+	job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: repo.ID, GitRef: "a..b", Agent: "test", JobType: storage.JobTypeFix})
+	require.NoError(t, err)
+	storagetest.CompleteOldFixJob(t, db, job.ID, "Fixed it")
+
+	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID}))
+
+	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "roborev-fix skill")
+	review, err := db.GetReviewByJobID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "Fixed it", review.Output)
+}
+
+func TestEnqueueRejectsFixJob(t *testing.T) {
+	server, _, _ := newTestServer(t)
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("a.txt", "a", "add a")
+
+	body, err := json.Marshal(daemonapi.EnqueueRequest{
+		RepoPath: repo.Path(), GitRef: "HEAD", Agent: "test",
+		CustomPrompt: "fix it", Agentic: true, JobType: storage.JobTypeFix,
+	})
+	require.NoError(t, err)
+	rr := serveHuma(t, server, http.MethodPost, "/api/enqueue", body)
+	assert.Equal(t, http.StatusBadRequest, rr.Code, rr.Body.String())
+	assert.Contains(t, rr.Body.String(), "roborev-fix skill")
+	assert.Empty(t, fetchJobs(t, server, "").Jobs)
 }

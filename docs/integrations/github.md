@@ -534,10 +534,11 @@ A repo can turn these reviews off in its `.roborev.toml`:
 review_default_branch = false
 ```
 
-To fix what these reviews find, pull the reviewed commits and run `roborev fix`
-on the default branch. To fix and review again until the reviews pass, run
-`roborev refine --since <commit>^`, where `<commit>` is the oldest reviewed
-commit to fix. Pull request reviews still need `roborev fix <job-id>`.
+To fix what these reviews find, pull the reviewed commits and run `/roborev-fix`
+in your coding agent on the default branch. To fix and review again until the
+reviews pass, run `/roborev-refine --since <commit>^`, where `<commit>` is the
+oldest reviewed commit to fix. Pull request reviews still need
+`/roborev-fix <job-id>`.
 
 Expect this behavior:
 
@@ -1044,6 +1045,11 @@ Before you turn the setting on:
 - Allow for memory. Each job can use up to 8 GiB in its own systemd scope,
     outside any limit on the daemon's service. `agent_memory_max_mb` still
     applies.
+
+Run `roborev agent check --sandbox` as the daemon's account, with the daemon's
+`PATH` and `XDG_RUNTIME_DIR`, before you turn the setting on and before each
+Codex or nono update. It makes one real model call in the sandbox and fails if a
+review could not run there.
 
 The clone does not contain submodule contents or files stored in Git LFS.
 

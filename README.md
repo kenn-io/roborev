@@ -31,8 +31,8 @@ into your agentic loop while context is fresh.
 
 - **Background Reviews** - Every commit is reviewed automatically via
   git hooks. No remote review workflow required.
-- **Auto-Fix** - `roborev fix` feeds review findings to an agent that
-  applies fixes and commits. `roborev refine` iterates until reviews pass.
+- **Fix Skills** - `/roborev-fix` has your coding agent check and fix open
+  findings. `/roborev-refine` re-reviews and fixes until reviews pass.
 - **Agent Hook** - Optional hooks for Claude Code, Codex, Copilot CLI, Factory
   Droid, Gemini CLI, Hermes, omp, Pi, Qwen, Grok Build, and ZCode bring open
   findings back into the active agent session.
@@ -69,7 +69,7 @@ into your agentic loop while context is fresh.
 
 1. Run `roborev init` to install a post-commit hook
 2. Every commit triggers a background review -- agents write, roborev reads
-3. View findings in the TUI, feed them to your agent, or let `roborev fix` handle it
+3. View findings in the TUI, or let your agent fix them with `/roborev-fix`
 
 ### Automation, two layers
 
@@ -119,11 +119,8 @@ You can also choose the exact binary path with
 
 When reviews find issues, copy-and-paste the reviews into your
 interactive agent sessions, or invoke `/roborev-fix` in Claude Code
-or `$roborev-fix` in Codex. You can also address open reviews on the
-command line non-interactively with `roborev fix`.
-
-`roborev fix` shows the review findings to an agent, which applies
-changes and commits. The new commit gets reviewed automatically,
+or `$roborev-fix` in Codex. The agent checks each finding, applies
+fixes and commits. The new commit gets reviewed automatically,
 closing the loop.
 
 `roborev agent hook install` auto-detects installed Claude Code, Codex, Copilot
@@ -132,8 +129,6 @@ harnesses
 and adds optional hooks after configured turn, commit, or failed-review
 thresholds are met.
 Reminders name exact review IDs and invoke the bundled `roborev-fix` skill.
-<!-- release-commands: expected-failure -->
-Never run `roborev fix --open`.
 
 Hook installation updates bundled skills for every supported profile. Hermes delivers queued
 post-tool reminders at `Stop`; Cursor records the same events but emits no control
@@ -142,18 +137,6 @@ Installed hooks post events to the regular roborev daemon. That daemon evaluates
 the reminders and persists session counters and delivered review IDs in
 `${ROBOREV_DATA_DIR:-~/.roborev}/agent-hook/state.json`. Hook callbacks fail open
 when the daemon is unavailable, so they do not block the coding agent.
-
-For fully automated iteration (advanced feature), use `refine`:
-
-```bash
-roborev refine                  # Fix, re-review, repeat until passing
-roborev refine --plan            # Plan each fix before editing
-roborev refine --plan-only       # Inspect plans for existing failed reviews
-roborev refine --skip-trivial-rereview # Do not wait on docs/test-only fix re-reviews
-```
-
-`refine` runs in an isolated worktree and loops: fix findings, wait for
-re-review, fix again, until all reviews pass or `--max-iterations` is hit.
 
 ## Rebutting a Finding
 
@@ -184,9 +167,9 @@ roborev analyze security ./...              # Find security risks in existing co
 Available types: `test-fixtures`, `duplication`, `refactor`, `complexity`,
 `api-design`, `dead-code`, `architecture`, `security`.
 
-Analysis jobs appear in the review queue. Use `roborev fix` to apply
-open findings later, target a specific job with `roborev fix <id>`, or
-pass `--fix` to apply immediately.
+Analysis jobs appear in the review queue. Pass `--fix` to apply the
+suggestions immediately, or run `/roborev-fix <id>` in your coding agent
+later.
 
 Analysis types can pin their own agent settings in config:
 
@@ -281,8 +264,6 @@ leaving Markdown tables unchanged. Use `make check-renovate-config` to validate
 | `roborev review <sha>` | Queue a commit for review |
 | `roborev review --branch` | Review all commits on current branch |
 | `roborev review --dirty` | Review uncommitted changes |
-| `roborev fix` | Fix open reviews (or specify job IDs) |
-| `roborev refine` | Auto-fix loop: fix, re-review, repeat |
 | `roborev analyze <type>` | Run code analysis with optional auto-fix |
 | `roborev agent hook install` | Install hooks for detected coding agents |
 | `roborev agent hook install --agent all` | Install all twelve supported integrations |
@@ -382,7 +363,7 @@ Project-specific review instructions here.
 # Optional: use repo guidelines instead of appending global review_guidelines.
 review_guidelines_supersede_global = false
 
-# Optional: metadata for roborev-owned fix commits and prompt hints for agent-owned fix commits.
+# Optional: author and co-authors for commits that `roborev analyze --fix` makes.
 fix_commit_author = "Your Name <you@example.com>"
 fix_commit_co_authored_by = ["Pair Reviewer <pair@example.com>"]
 ```
@@ -542,8 +523,8 @@ from the operator's shell).
 
 roborev delegates code review and fix tasks to AI coding agents that
 have shell access. Review agents may execute read-only git and shell
-commands to inspect diffs; fix agents run in isolated worktrees with
-full tool access. A custom review type with a strict tool policy runs
+commands to inspect diffs. `roborev analyze --fix` runs its agent in
+your checkout with full tool access. A custom review type with a strict tool policy runs
 Claude Code in a locked-down session with only read tools and the MCP
 tools the operator allows.
 
@@ -564,7 +545,7 @@ Full documentation available at **[roborev.io](https://roborev.io)**:
 - [Installation](https://roborev.io/docs/installation/)
 - [Commands Reference](https://roborev.io/docs/commands/)
 - [Configuration](https://roborev.io/docs/configuration/)
-- [Auto-Fixing with Refine](https://roborev.io/docs/guides/auto-fixing/)
+- [Agent Skills](https://roborev.io/docs/guides/agent-skills/)
 - [Code Analysis and Assisted Refactoring](https://roborev.io/docs/guides/assisted-refactoring/)
 - [Hooks](https://roborev.io/docs/guides/hooks/)
 - [Agent Hook](https://roborev.io/docs/agent-hook/)

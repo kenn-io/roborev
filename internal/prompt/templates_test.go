@@ -219,13 +219,6 @@ func TestGetSystemPrompt_ReviewPromptContracts(t *testing.T) {
 			wantContains: []string{noSkillsMarker, noNarration, finalAfterTool},
 		},
 		{
-			name:            "Address includes no-skills and excludes review-only rules",
-			agent:           "claude-code",
-			command:         "address",
-			wantContains:    []string{noSkillsMarker, noNarration, finalAfterTool},
-			wantNotContains: []string{toolchainMarker, antiSlopMarker},
-		},
-		{
 			name:         "Fallback review includes no process narration instruction",
 			agent:        "unknown-agent",
 			command:      "review",

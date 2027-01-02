@@ -16,6 +16,7 @@ import (
 
 	gogitlab "gitlab.com/gitlab-org/api/client-go/v3"
 
+	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/procutil"
 )
 
@@ -196,13 +197,14 @@ func GitLabAPIBaseURL(rawBase string) (string, error) {
 	} else {
 		rawBase = normalizeServerURL(rawBase)
 	}
+	safeBase := config.RedactProxyURL(rawBase)
 
 	parsed, err := url.Parse(rawBase)
 	if err != nil {
-		return "", fmt.Errorf("parse GitLab API base URL: %w", err)
+		return "", fmt.Errorf("parse GitLab API base URL %q", safeBase)
 	}
-	if parsed.Scheme == "" || parsed.Host == "" {
-		return "", fmt.Errorf("invalid GitLab API base URL %q", rawBase)
+	if parsed.Scheme == "" || parsed.Hostname() == "" {
+		return "", fmt.Errorf("invalid GitLab API base URL %q", safeBase)
 	}
 	// The resolved origin receives the token in a request header, so refuse
 	// origins that would expose it. This runs on every resolution path — flag,
@@ -210,7 +212,7 @@ func GitLabAPIBaseURL(rawBase string) (string, error) {
 	// is a predefined variable a pipeline starter can override.
 	if parsed.User != nil {
 		return "", fmt.Errorf(
-			"GitLab API base URL %q must not embed credentials", rawBase)
+			"GitLab API base URL %q must not embed credentials", safeBase)
 	}
 	switch parsed.Scheme {
 	case "https":
@@ -219,12 +221,12 @@ func GitLabAPIBaseURL(rawBase string) (string, error) {
 			return "", fmt.Errorf(
 				"GitLab API base URL %q uses plaintext http, which would "+
 					"expose the token in transit — use https "+
-					"(http is allowed for loopback addresses only)", rawBase)
+					"(http is allowed for loopback addresses only)", safeBase)
 		}
 	default:
 		return "", fmt.Errorf(
 			"invalid GitLab API base URL %q (unsupported scheme %q)",
-			rawBase, parsed.Scheme)
+			safeBase, parsed.Scheme)
 	}
 
 	path := strings.TrimSuffix(parsed.Path, "/")

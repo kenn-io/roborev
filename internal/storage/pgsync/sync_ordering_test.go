@@ -209,11 +209,7 @@ func TestBatchMarkSynced(t *testing.T) {
 		assert.Len(t, responses, 3)
 
 		// Mark all 3 as synced
-		responseIDs := make([]int64, len(responses))
-		for i, r := range responses {
-			responseIDs[i] = r.ID
-		}
-		require.NoError(t, MarkCommentsSynced(h.db, responseIDs), "MarkCommentsSynced failed")
+		require.NoError(t, MarkCommentsSynced(h.db, responses), "MarkCommentsSynced failed")
 
 		// Verify no responses left to sync (for synced jobs)
 		responses, err = GetCommentsToSync(h.db, h.machineID, 100)
@@ -226,8 +222,41 @@ func TestBatchMarkSynced(t *testing.T) {
 		// Empty slices should not error
 		require.NoError(t, MarkJobsSynced(h.db, []JobSyncMark{}))
 		require.NoError(t, MarkReviewsSynced(h.db, nil))
-		require.NoError(t, MarkCommentsSynced(h.db, []int64{}))
+		require.NoError(t, MarkCommentsSynced(h.db, nil))
 	})
+}
+
+// Deleting a repository during an upload frees its newest comment's numeric ID,
+// and SQLite gives that ID to the next comment in any repository. Finishing the
+// upload must leave the new comment pending.
+func TestMarkCommentsSyncedSkipsReusedID(t *testing.T) {
+	t.Parallel()
+	h := newSyncTestHelper(t)
+	deletedRepo := h.repo
+	deletedJob := h.createCompletedJob("deleted-repo-sha")
+	keptRepo, err := h.db.GetOrCreateRepo(t.TempDir())
+	require.NoError(t, err)
+	h.repo = keptRepo
+	keptJob := h.createCompletedJob("kept-repo-sha")
+	require.NoError(t, MarkJobSynced(h.db, deletedJob.ID))
+	require.NoError(t, MarkJobSynced(h.db, keptJob.ID))
+
+	_, err = h.db.AddCommentToJob(deletedJob.ID, "user", "uploading")
+	require.NoError(t, err)
+	uploaded, err := GetCommentsToSync(h.db, h.machineID, 100)
+	require.NoError(t, err)
+	require.Len(t, uploaded, 1)
+
+	require.NoError(t, h.db.DeleteRepo(deletedRepo.ID, true))
+	added, err := h.db.AddCommentToJob(keptJob.ID, "user", "not uploaded yet")
+	require.NoError(t, err)
+	require.Equal(t, uploaded[0].ID, added.ID, "the new comment must reuse the deleted comment's ID")
+
+	require.NoError(t, MarkCommentsSynced(h.db, uploaded))
+	pending, err := GetCommentsToSync(h.db, h.machineID, 100)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	assert.Equal(t, "not uploaded yet", pending[0].Response)
 }
 
 // TestMarkJobsSyncedSkipsRowsChangedSinceSnapshot verifies the push-cursor
