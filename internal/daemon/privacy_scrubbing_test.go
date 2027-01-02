@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -178,6 +179,18 @@ func TestRerunRejectsInvalidResolvedModelWithoutDiscardingReview(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec2.Code, rec2.Body.String())
 }
 
+func writeFakeExecutable(t *testing.T, name string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		path := filepath.Join(t.TempDir(), name+".cmd")
+		require.NoError(t, os.WriteFile(path, []byte("@echo off\r\nexit /b 0\r\n"), 0o755))
+		return path
+	}
+	path := filepath.Join(t.TempDir(), name)
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	return path
+}
+
 func TestRerunRejectsInvalidDynamicBackupWithoutDiscardingReview(t *testing.T) {
 	db, _ := testutil.OpenTestDBWithDir(t)
 	cfg := config.DefaultConfig()
@@ -332,8 +345,7 @@ review_backup_model = "sonnet@"
 	})
 
 	t.Run("acp backup discards unrelated global default_backup_model", func(t *testing.T) {
-		fakeACP := filepath.Join(t.TempDir(), "fake-acp")
-		require.NoError(t, os.WriteFile(fakeACP, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+		fakeACP := writeFakeExecutable(t, "fake-acp")
 		prevACP := cfg.ACP
 		prevDefaultBackupModel := cfg.DefaultBackupModel
 		cfg.ACP = config.ACPAgentConfigs{"custom": {Command: fakeACP}}
@@ -597,8 +609,7 @@ func TestStorageAndEnqueueRejectACPDefaultModelAndUnusedExperimentCredentials(t 
 		server, db, _ := newTestServer(t)
 		repo := testutil.NewGitRepo(t)
 		sha := repo.CommitFile("main.go", "package main\n", "init")
-		fakeACP := filepath.Join(t.TempDir(), "fake-acp")
-		require.NoError(t, os.WriteFile(fakeACP, []byte("#!/bin/sh\nexit 0\n"), 0o700))
+		fakeACP := writeFakeExecutable(t, "fake-acp")
 		server.configWatcher.Config().ACP = config.ACPAgentConfigs{
 			"custom": {
 				Command: fakeACP,
@@ -737,9 +748,7 @@ func TestStorageAndEnqueueRejectACPDefaultModelAndUnusedExperimentCredentials(t 
 
 func TestRerunRejectsInvalidBackupBeforeDiscardingReview(t *testing.T) {
 	server, db, _ := newTestServer(t)
-	fakeClaude := filepath.Join(t.TempDir(), "fake-claude")
-	require.NoError(t, os.WriteFile(fakeClaude, []byte("#!/bin/sh\nexit 0\n"), 0o755))
-	server.configWatcher.Config().ClaudeCodeCmd = fakeClaude
+	server.configWatcher.Config().ClaudeCodeCmd = writeFakeExecutable(t, "fake-claude")
 
 	postRerun := func(t *testing.T, body map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
@@ -936,8 +945,7 @@ review_backup_model = "sonnet"
 	})
 
 	t.Run("ACP backup without model override rejects credentialed default model on rerun", func(t *testing.T) {
-		fakeACP := filepath.Join(t.TempDir(), "fake-acp-rerun")
-		require.NoError(t, os.WriteFile(fakeACP, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+		fakeACP := writeFakeExecutable(t, "fake-acp-rerun")
 
 		repo := testutil.NewGitRepo(t)
 		repo.CommitFile(".roborev.toml", fmt.Sprintf(`
