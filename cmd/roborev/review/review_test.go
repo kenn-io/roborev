@@ -983,6 +983,54 @@ synthesis_agent = "test"
 		require.ErrorAs(t, err, &noChanges)
 		assert.Empty(t, captured, "explicit --type without --panel must not trigger default_panel or enqueue excluded-only edits")
 	})
+
+	t.Run("experiment introducing default panel without base default panel captures both diffs", func(t *testing.T) {
+		expRepo, expMux := clitest.SetupTestEnvironment(t)
+		expRepo.CommitFile(".roborev.toml", `
+exclude_patterns = ["gen/"]
+
+[experiments.exp-panel-v1]
+enabled = true
+ratio = 1.0
+workflows = ["review"]
+
+[experiments.exp-panel-v1.config.review]
+default_panel = "mixed"
+
+[experiments.exp-panel-v1.config.review.subagents.general]
+agent = "test"
+review_type = "default"
+
+[experiments.exp-panel-v1.config.review.subagents.security]
+agent = "test"
+review_type = "security"
+
+[experiments.exp-panel-v1.config.review.panels.mixed]
+members = ["general", "security"]
+synthesis_agent = "test"
+`, "experiment adds mixed default panel")
+		expRepo.CommitFile("app.go", "package app\n", "base app")
+		expRepo.CommitFile("gen/secret.go", "package gen\n", "base gen")
+		expCaptured := clitest.CaptureEnqueue(t, expMux)
+
+		// Excluded-only edits must still forward security diff when an assignable
+		// experiment introduces a default panel.
+		expRepo.WriteFile("gen/secret.go", "package gen\nconst Secret = 6\n")
+		_, _, err := executeReviewCmd("--repo", expRepo.Dir, "--dirty")
+		require.NoError(t, err)
+		require.Len(t, expCaptured, 1)
+		req := <-expCaptured
+		assert.Empty(t, req.DiffContent)
+		assert.Contains(t, req.SecurityDiffContent, "gen/secret.go")
+
+		// --panel none and explicit --type still reject excluded-only edits.
+		_, _, err = executeReviewCmd("--repo", expRepo.Dir, "--dirty", "--panel", "none")
+		var noChanges *prompt.NoReviewableChangesError
+		require.ErrorAs(t, err, &noChanges)
+		_, _, err = executeReviewCmd("--repo", expRepo.Dir, "--dirty", "--type", "exhaustive")
+		require.ErrorAs(t, err, &noChanges)
+		assert.Empty(t, expCaptured)
+	})
 }
 
 func TestReviewDirtyMixedPanelOlderDaemonError(t *testing.T) {

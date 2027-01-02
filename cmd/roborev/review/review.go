@@ -752,12 +752,23 @@ func dirtyReviewMayRunPanel(
 	if effectivePanel != "" {
 		return true
 	}
-	repoCfg, err := config.LoadRepoConfig(repoPath)
+	repoCfg, rawRepoCfg, err := config.LoadRepoConfigWithRaw(repoPath)
 	if err != nil {
 		return false
 	}
-	merged := config.MergeReviewConfigFromConfig(repoCfg, globalCfg)
-	return strings.TrimSpace(config.SelectPanelName(effectivePanel, "", merged)) != ""
+	arms, err := config.WorkflowExperimentArms(
+		config.ExperimentWorkflowReview, globalCfg, repoCfg, rawRepoCfg,
+	)
+	if err != nil {
+		merged := config.MergeReviewConfigFromConfig(repoCfg, globalCfg)
+		return strings.TrimSpace(config.SelectPanelName(effectivePanel, "", merged)) != ""
+	}
+	for _, arm := range arms {
+		if arm.Assignable && strings.TrimSpace(config.SelectPanelName(effectivePanel, "", arm.Review)) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // findChildGitRepos returns the names of immediate child directories that are git repos.

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"net/http"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -1200,6 +1201,48 @@ synthesis_agent = "test"
 		jobs, err := listing.ListJobs(db, "", "", 10, 0)
 		require.NoError(t, err)
 		assert.Empty(t, jobs, "panel must not enqueue or pass when no voting member has reviewable diff")
+	})
+
+	t.Run("only excluded edits with unavailable advisory security member skips instead of failing", func(t *testing.T) {
+		server, db, _ := newTestServer(t)
+		server.configWatcher.Config().ClaudeCodeCmd = filepath.Join(t.TempDir(), "missing-claude-binary")
+		repo := testutil.NewGitRepo(t)
+		repo.WriteFile(".roborev.toml", `
+exclude_patterns = ["gen/"]
+
+[review]
+default_panel = "advisory_unavail"
+
+[review.subagents.bug]
+agent = "test"
+review_type = "default"
+
+[review.subagents.sec]
+agent = "claude-code"
+review_type = "security"
+non_voting = true
+
+[review.panels.advisory_unavail]
+members = ["bug", "sec"]
+synthesis_agent = "test"
+`)
+		repo.CommitFile("gen/secret.go", "package gen\n", "base")
+
+		w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/enqueue", daemonapi.EnqueueRequest{
+			RepoPath:            repo.Path(),
+			GitRef:              "dirty",
+			DiffContent:         "",
+			SecurityDiffContent: "diff --git a/gen/secret.go b/gen/secret.go\n+const Leak = 1\n",
+			DirtyFiles:          []string{"gen/secret.go"},
+		}))
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var skip daemonapi.EnqueueSkippedResponse
+		testutil.DecodeJSON(t, w, &skip)
+		assert.True(t, skip.Skipped)
+
+		jobs, err := listing.ListJobs(db, "", "", 10, 0)
+		require.NoError(t, err)
+		assert.Empty(t, jobs)
 	})
 
 	t.Run("older CLI sending only diff_content keeps working for every member", func(t *testing.T) {

@@ -391,18 +391,6 @@ func planPanelRun(
 	if err != nil {
 		return panelRunPlan{}, err
 	}
-	if descriptor.JobType == storage.JobTypeDirty {
-		hasVoting := false
-		for _, o := range memberOpts {
-			if !o.NonVoting {
-				hasVoting = true
-				break
-			}
-		}
-		if !hasVoting {
-			return panelRunPlan{}, errDirtyPanelNoVotingMembers
-		}
-	}
 	synthOpts, err := panelSynthesisOpts(descriptor, panelName, runUUID, synth, repoCfg, cfg)
 	if err != nil {
 		return panelRunPlan{}, err
@@ -563,15 +551,35 @@ func panelMemberOpts(
 	repoCfg *config.RepoConfig, cfg *config.Config,
 ) ([]config.ResolvedMember, []storage.EnqueueOpts, error) {
 	hasDepMeta := descriptor.JobType == storage.JobTypeDirty && prompt.HasDependencyMetadataFiles(descriptor.DirtyFiles)
-	kept := make([]config.ResolvedMember, 0, len(members))
-	out := make([]storage.EnqueueOpts, 0, len(members))
+	type activeMember struct {
+		member config.ResolvedMember
+		diff   string
+	}
+	active := make([]activeMember, 0, len(members))
+	hasVoting := false
 	for _, m := range members {
-		o := descriptor.BaseOpts()
+		diff := descriptor.DiffContent
 		if descriptor.JobType == storage.JobTypeDirty {
-			o.DiffContent = descriptor.DirtyDiffForReviewType(m.ReviewType)
-			if o.DiffContent == "" && !hasDepMeta {
+			diff = descriptor.DirtyDiffForReviewType(m.ReviewType)
+			if diff == "" && !hasDepMeta {
 				continue
 			}
+		}
+		if !m.NonVoting {
+			hasVoting = true
+		}
+		active = append(active, activeMember{member: m, diff: diff})
+	}
+	if descriptor.JobType == storage.JobTypeDirty && !hasVoting {
+		return nil, nil, errDirtyPanelNoVotingMembers
+	}
+	kept := make([]config.ResolvedMember, 0, len(active))
+	out := make([]storage.EnqueueOpts, 0, len(active))
+	for _, item := range active {
+		m := item.member
+		o := descriptor.BaseOpts()
+		if descriptor.JobType == storage.JobTypeDirty {
+			o.DiffContent = item.diff
 		}
 		cfgJSON, _ := json.Marshal(m)
 		var err error
