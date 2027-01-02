@@ -57,7 +57,8 @@ func (j Job) check(ctx context.Context, wrapper, env []string, cancel func()) er
 	const probe = `
 failed=0
 bad() { echo "$1"; failed=1; }
-/bin/touch "$1/.sandbox-write-$$" && /bin/rm "$1/.sandbox-write-$$" || bad workdir-write
+# Sandboxes can share a work directory, and systemd-run turns $$ into a plain $.
+probe=$(/usr/bin/mktemp "$1/.sandbox-write-XXXXXX") && /bin/rm "$probe" || bad workdir-write
 /bin/cat "$2" >/dev/null 2>&1 && bad canary-read
 ( : >/dev/tcp/127.0.0.1/"$3" ) 2>/dev/null && bad loopback-connect
 ( : >/dev/tcp/1.1.1.1/443 ) 2>/dev/null && bad external-connect

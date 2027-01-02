@@ -1,6 +1,7 @@
 package workerpool
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -13,11 +14,14 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 
 	gitcmd "go.kenn.io/kit/git/cmd"
 	"go.kenn.io/kit/pathenv"
 	"go.kenn.io/kit/pathresolve"
+	"golang.org/x/sync/errgroup"
 
 	"go.kenn.io/roborev/internal/agent"
 	"go.kenn.io/roborev/internal/daemon/checkouts"
@@ -40,7 +44,9 @@ var ciCheckSchema = jsontext.Value(`{"type":"object","additionalProperties":fals
 
 const ciCheckPrompt = `An automated reviewer posted the findings in ../findings.md on this project's pull request for its maintainers to review before merging. You are its last step before the comment posts: keep each finding only if it holds up. The worktree you're in is the PR head; %s is its frozen base commit.
 
-Work in a scratch copy (cp -a . ../check-$$). Leave this worktree unchanged.
+Check only these findings, by their numbers in that file: %s. Other sessions check any others.
+
+Work in a scratch copy (cp -a . ../check-%d-$$). Leave this worktree unchanged.
 
 For each finding:
 1. Make it fail. Write a test or command that shows the failure, starting from a state the product, its users, or an outside system can create: a file a user imports, a config value they type, and a server's reply all count. For an order of events, force that order. For a security control such as authentication, permissions, path or input validation, or secret handling, write a regression test in the project's test style that feeds the named input to its code and asserts the safe behavior, such as rejecting the request, refusing the path, or keeping the secret out of output. The test should fail on the head if the control is missing. Do not use exploit payloads, scanning, or access outside the scratch copy.
@@ -175,8 +181,22 @@ func (wp *WorkerPool) runCICheck(ctx context.Context, job *storage.ReviewJob, cf
 	if current.CommandLine == "" {
 		wp.markAgentInvoked(job.WorkerID, job, a)
 	}
-	raw, err := wp.runCheckerCall(ctx, job, cfg, out, func(out io.Writer) (jsontext.Value, error) {
-		return a.ReviewWithSchema(ctx, run.Repo, job.GitRef, fmt.Sprintf(ciCheckPrompt, base), ciCheckSchema, out)
+	// Label and rewrite read a clean clone, because the checker can change its own.
+	var source string
+	var sourceErr error
+	sourceReady := make(chan struct{})
+	go func() {
+		defer close(sourceReady)
+		if cfg.Label != nil || cfg.Rewrite {
+			source, sourceErr = cloneCICheckRepo(ctx, run.checkout, filepath.Join(filepath.Dir(run.Job.WorkDir), "source"))
+		}
+	}()
+	// The clone must stop writing before cleanup removes the checkout.
+	defer func() { <-sourceReady }()
+	raw, err := checkFindingGroups(ctx, len(doc.Findings), out, func(ctx context.Context, group int, findings string, out io.Writer) (jsontext.Value, error) {
+		return wp.runCheckerCall(ctx, job, cfg, out, func(out io.Writer) (jsontext.Value, error) {
+			return a.ReviewWithSchema(ctx, run.Repo, job.GitRef, fmt.Sprintf(ciCheckPrompt, base, findings, group), ciCheckSchema, out)
+		})
 	})
 	if err != nil {
 		return structuredreview.Document{}, fmt.Errorf("run CI checker: %w", err)
@@ -185,10 +205,9 @@ func (wp *WorkerPool) runCICheck(ctx context.Context, job *storage.ReviewJob, cf
 	if err != nil {
 		return doc, err
 	}
-	// Each optional step gets a clean clone and its own memory scope.
+	// Each optional step gets its own working directory and memory scope.
 	step := func(name, model, reasoning string, process func(ciAsk) (structuredreview.Document, error)) {
 		stepCtx, scope := proctrack.OpenScope(ctx)
-		var repo string
 		var stepAgent *agent.CodexAgent
 		phase := 0
 		result, err := process(func(text string, schema jsontext.Value) (jsontext.Value, error) {
@@ -198,15 +217,14 @@ func (wp *WorkerPool) runCICheck(ctx context.Context, job *storage.ReviewJob, cf
 				stepJob := run.Job
 				stepJob.WorkDir = filepath.Join(root, name)
 				stepJob.Env = append(slices.Clone(run.Job.Env), "TMPDIR="+stepJob.WorkDir, "GOCACHE="+filepath.Join(stepJob.WorkDir, "gocache"), "MISE_STATE_DIR="+filepath.Join(stepJob.WorkDir, "mise-state"), "MISE_SYSTEM_DIR="+filepath.Join(stepJob.WorkDir, "mise-system"))
-				var err error
-				repo, err = cloneCICheckRepo(ctx, run.checkout, filepath.Join(root, name+"-source"))
-				if err != nil {
-					return nil, err
+				<-sourceReady
+				if sourceErr != nil {
+					return nil, sourceErr
 				}
 				if err := os.Mkdir(stepJob.WorkDir, 0o700); err != nil {
 					return nil, err
 				}
-				stepJob.ReadPaths = append(slices.Clone(run.Job.ReadPaths), repo)
+				stepJob.ReadPaths = append(slices.Clone(run.Job.ReadPaths), source)
 				stepAgent = a.WithSandbox(wp.ciCheckSandbox(job, stepJob))
 				stepAgent.Model = model
 				stepAgent.Reasoning = agent.ParseReasoningLevel(reasoning)
@@ -214,7 +232,7 @@ func (wp *WorkerPool) runCICheck(ctx context.Context, job *storage.ReviewJob, cf
 			phase++
 			fmt.Fprintf(out, "CI %s phase %d\n", name, phase)
 			return wp.runCheckerCall(stepCtx, job, reviewplan.CiCheckConfig{Model: model, Reasoning: reasoning}, out, func(out io.Writer) (jsontext.Value, error) {
-				return stepAgent.ReviewWithSchema(stepCtx, repo, job.GitRef, text, schema, out)
+				return stepAgent.ReviewWithSchema(stepCtx, source, job.GitRef, text, schema, out)
 			})
 		})
 		if closeErr := scope.Close(); closeErr != nil {
@@ -240,6 +258,70 @@ func (wp *WorkerPool) runCICheck(ctx context.Context, job *storage.ReviewJob, cf
 		})
 	}
 	return checked, nil
+}
+
+const (
+	ciCheckFindingsPerSession = 3
+	ciCheckMaxSessions        = 4
+)
+
+// checkFindingGroups splits findings between checker sessions that run at the
+// same time and returns their verdicts as one response. A session's verdicts
+// count only for the findings it was given. One failed session fails the check.
+func checkFindingGroups(ctx context.Context, findings int, out io.Writer,
+	check func(ctx context.Context, group int, findings string, out io.Writer) (jsontext.Value, error),
+) (jsontext.Value, error) {
+	sessions := min((findings+ciCheckFindingsPerSession-1)/ciCheckFindingsPerSession, ciCheckMaxSessions)
+	type verdict struct {
+		Finding  int    `json:"finding"`
+		Keep     *bool  `json:"keep"`
+		Evidence string `json:"evidence"`
+		Reason   string `json:"reason"`
+	}
+	type response struct {
+		Verdicts []verdict `json:"verdicts"`
+	}
+	responses := make([]response, sessions)
+	var outMu sync.Mutex
+	group, ctx := errgroup.WithContext(ctx)
+	for session := range sessions {
+		group.Go(func() error {
+			var numbers []string
+			for finding := session + 1; finding <= findings; finding += sessions {
+				numbers = append(numbers, strconv.Itoa(finding))
+			}
+			// Usage is read from the log by position, so sessions must not interleave there.
+			sessionOut := out
+			if sessions > 1 {
+				var log bytes.Buffer
+				sessionOut = &log
+				defer func() {
+					outMu.Lock()
+					defer outMu.Unlock()
+					_, _ = out.Write(log.Bytes())
+				}()
+			}
+			raw, err := check(ctx, session+1, strings.Join(numbers, ", "), sessionOut)
+			if err != nil {
+				return err
+			}
+			if err := json.Unmarshal(raw, &responses[session]); err != nil {
+				return fmt.Errorf("decode checker verdicts: %w", err)
+			}
+			responses[session].Verdicts = slices.DeleteFunc(responses[session].Verdicts, func(v verdict) bool {
+				return !slices.Contains(numbers, strconv.Itoa(v.Finding))
+			})
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return nil, err
+	}
+	var merged response
+	for _, r := range responses {
+		merged.Verdicts = append(merged.Verdicts, r.Verdicts...)
+	}
+	return json.Marshal(merged)
 }
 
 // runCheckerCall makes one check, label, or rewrite call. A supplied panel reports
