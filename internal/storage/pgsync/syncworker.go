@@ -927,6 +927,10 @@ func initialSync(ctx context.Context, cur *pushCursor, syncPass func() error, pr
 			return false, nil
 		}
 		prevJob, prevReview, prevComment, prevRefused, prevAcknowledged := cur.job, cur.reviewJob, cur.comment, len(cur.refusedComments), cur.acknowledged
+		var prevAssignCursor storage.ExperimentAssignmentCursor
+		if cur.assignmentCursor != nil {
+			prevAssignCursor = *cur.assignmentCursor
+		}
 		err := syncPass()
 		if ctx.Err() != nil {
 			return false, nil
@@ -941,7 +945,11 @@ func initialSync(ctx context.Context, cur *pushCursor, syncPass func() error, pr
 		if probe() != nil {
 			return false, nil
 		}
-		if cur.job != prevJob || cur.reviewJob != prevReview || cur.comment != prevComment || len(cur.refusedComments) != prevRefused || cur.acknowledged != prevAcknowledged {
+		var assignCursor storage.ExperimentAssignmentCursor
+		if cur.assignmentCursor != nil {
+			assignCursor = *cur.assignmentCursor
+		}
+		if cur.job != prevJob || cur.reviewJob != prevReview || cur.comment != prevComment || len(cur.refusedComments) != prevRefused || cur.acknowledged != prevAcknowledged || assignCursor != prevAssignCursor {
 			stalled = 0
 		} else {
 			stalled++
@@ -1142,15 +1150,17 @@ type pgCommitKey struct {
 // pushCursor lasts one push pass, or the initial passes that resume one another.
 // Earlier rows that change or fail retry on the next scheduled pass.
 type pushCursor struct {
-	job, reviewJob  int64
-	acknowledged    int
-	comment         int64
-	commentsStarted bool
-	refusedComments map[int64]struct{}
-	unsentJobs      map[int64]JobSyncMark // populated for manual syncs
-	unsentReviews   map[int64]string      // populated for manual syncs
-	repoIDs         map[string]int64      // 0 marks a repository PostgreSQL rejected
-	commitIDs       map[pgCommitKey]int64
+	job, reviewJob        int64
+	acknowledged          int
+	comment               int64
+	commentsStarted       bool
+	refusedComments       map[int64]struct{}
+	refusedExperimentDefs map[string]struct{}
+	assignmentCursor      *storage.ExperimentAssignmentCursor
+	unsentJobs            map[int64]JobSyncMark // populated for manual syncs
+	unsentReviews         map[int64]string      // populated for manual syncs
+	repoIDs               map[string]int64      // 0 marks a repository PostgreSQL rejected
+	commitIDs             map[pgCommitKey]int64
 }
 
 func (cur *pushCursor) advanceReviews(reviews []SyncableReview, throughJobID int64) {
@@ -1178,8 +1188,22 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	if err != nil {
 		return stats, fmt.Errorf("get experiment definitions to sync: %w", err)
 	}
+	if cur.refusedExperimentDefs == nil {
+		cur.refusedExperimentDefs = make(map[string]struct{})
+	}
 	for _, definition := range definitions {
+		if _, refused := cur.refusedExperimentDefs[definition.ExperimentID]; refused {
+			continue
+		}
 		if err := pool.UpsertExperimentDefinition(ctx, definition); err != nil {
+			if syncDataError(err) {
+				cur.refusedExperimentDefs[definition.ExperimentID] = struct{}{}
+				if w.passError == nil {
+					w.passError = &syncSourceError{err}
+				}
+				log.Printf("Sync: experiment definition %s refused: %v", definition.ExperimentID, err)
+				continue
+			}
 			return stats, fmt.Errorf("push experiment definition %s: %w", definition.ExperimentID, &syncSourceError{err})
 		}
 		if err := w.db.MarkExperimentDefinitionSynced(definition.ExperimentID); err != nil {
@@ -1238,7 +1262,7 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 		}
 	}
 
-	if err := w.pushExperimentAssignments(ctx, pool, machineID); err != nil {
+	if err := w.pushExperimentAssignments(ctx, pool, cur, machineID); err != nil {
 		return stats, err
 	}
 
@@ -1337,27 +1361,53 @@ func (w *SyncWorker) pushChangesWithStats(ctx context.Context, pool *PgPool, cur
 	return stats, nil
 }
 
-// pushExperimentAssignments uploads every unsynced assignment, oldest first,
-// and stops at the first one PostgreSQL refuses.
-func (w *SyncWorker) pushExperimentAssignments(ctx context.Context, pool *PgPool, machineID uuid.UUID) error {
+// pushExperimentAssignments uploads every unsynced assignment, oldest first.
+// Rows PostgreSQL refuses for data/conflict reasons are logged and skipped so
+// unrelated assignments, reviews, comments, and pulls continue.
+func (w *SyncWorker) pushExperimentAssignments(ctx context.Context, pool *PgPool, cur *pushCursor, machineID uuid.UUID) error {
 	for {
-		assignments, err := w.db.GetExperimentAssignmentsToSync(ctx, machineID, syncBatchSize)
+		assignments, nextCursor, err := w.db.GetExperimentAssignmentsToSyncAfter(ctx, machineID, cur.assignmentCursor, syncBatchSize)
 		if err != nil {
 			return fmt.Errorf("get experiment assignments to sync: %w", err)
 		}
-		stored, pushErr := pool.UpsertExperimentAssignments(ctx, assignments)
-		// Record committed rows even when the pass deadline has just expired.
-		marked, err := w.db.MarkExperimentAssignmentsSynced(context.WithoutCancel(ctx), assignments[:stored])
-		if err != nil {
-			return fmt.Errorf("mark experiment assignments synced: %w", err)
+		if len(assignments) == 0 {
+			return nil
 		}
-		if pushErr != nil {
-			refused := assignments[stored]
-			return fmt.Errorf("push experiment assignment %s/%s: %w",
-				refused.ReviewUnitKind, refused.ReviewUnitUUID, &syncSourceError{pushErr})
+		remaining := make([]storage.SyncableExperimentAssignment, 0, len(assignments))
+		for _, assignment := range assignments {
+			if _, refused := cur.refusedExperimentDefs[assignment.ExperimentID]; refused {
+				log.Printf("Sync: skipping experiment assignment %s/%s for refused definition %s",
+					assignment.ReviewUnitKind, assignment.ReviewUnitUUID, assignment.ExperimentID)
+				continue
+			}
+			remaining = append(remaining, assignment)
 		}
-		// A full page with nothing marked would be read again forever.
-		if len(assignments) < syncBatchSize || marked == 0 {
+		for len(remaining) > 0 {
+			stored, pushErr := pool.UpsertExperimentAssignments(ctx, remaining)
+			// Record committed rows even when the pass deadline has just expired.
+			if _, err := w.db.MarkExperimentAssignmentsSynced(context.WithoutCancel(ctx), remaining[:stored]); err != nil {
+				return fmt.Errorf("mark experiment assignments synced: %w", err)
+			}
+			if pushErr == nil {
+				break
+			}
+			if stored >= len(remaining) {
+				return fmt.Errorf("push experiment assignments: %w", &syncSourceError{pushErr})
+			}
+			refused := remaining[stored]
+			if !syncDataError(pushErr) {
+				return fmt.Errorf("push experiment assignment %s/%s: %w",
+					refused.ReviewUnitKind, refused.ReviewUnitUUID, &syncSourceError{pushErr})
+			}
+			if w.passError == nil {
+				w.passError = &syncSourceError{pushErr}
+			}
+			log.Printf("Sync: experiment assignment %s/%s refused: %v",
+				refused.ReviewUnitKind, refused.ReviewUnitUUID, pushErr)
+			remaining = remaining[stored+1:]
+		}
+		cur.assignmentCursor = nextCursor
+		if len(assignments) < syncBatchSize {
 			return nil
 		}
 	}
@@ -1490,8 +1540,14 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 	if err != nil {
 		return stats, fmt.Errorf("pull experiment definitions: %w", &syncSourceError{err})
 	}
+	conflictingDefs := make(map[string]struct{})
 	for _, definition := range definitions {
 		if err := w.db.UpsertPulledExperimentDefinition(ctx, definition); err != nil {
+			if errors.Is(err, storage.ErrExperimentDefinitionConflict) {
+				conflictingDefs[definition.ExperimentID] = struct{}{}
+				log.Printf("Sync: skipping conflicting pulled experiment definition %s: %v", definition.ExperimentID, err)
+				continue
+			}
 			return stats, fmt.Errorf("store experiment definition %s: %w", definition.ExperimentID, err)
 		}
 	}
@@ -1529,10 +1585,22 @@ func (w *SyncWorker) pullChangesWithStats(ctx context.Context, pool *PgPool) (pu
 			return pool.PullExperimentAssignments(ctx, machineID, cursor, pullPageSize)
 		},
 		func(assignment storage.SyncableExperimentAssignment) error {
+			if _, conflicted := conflictingDefs[assignment.ExperimentID]; conflicted {
+				log.Printf("Sync: skipping pulled experiment assignment %s/%s for conflicting definition %s",
+					assignment.ReviewUnitKind, assignment.ReviewUnitUUID, assignment.ExperimentID)
+				return nil
+			}
 			if err := session.begin(ctx, false); err != nil {
 				return err
 			}
 			err := session.upsertPulledExperimentAssignment(ctx, assignment)
+			if errors.Is(err, errSyncRowRejected) {
+				// upsertPulledExperimentAssignment validates and checks conflicts
+				// before writing, so the active page transaction stays intact.
+				log.Printf("Sync: skipping conflicting pulled experiment assignment %s/%s: %v",
+					assignment.ReviewUnitKind, assignment.ReviewUnitUUID, err)
+				return nil
+			}
 			if err := session.finishRow(false, err); err != nil {
 				return fmt.Errorf("store experiment assignment %s/%s: %w",
 					assignment.ReviewUnitKind, assignment.ReviewUnitUUID, err)

@@ -146,7 +146,7 @@ func (s *pullSession) upsertPulledExperimentAssignment(ctx context.Context, assi
 		assignment.ExperimentID, assignment.Arm, assignment.SubjectHash,
 		assignment.EffectiveConfigHash, assignment.EffectiveConfigJSON,
 	); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errSyncRowRejected, err)
 	}
 	var existingID, existingArm, existingSubject, existingConfig, existingConfigJSON string
 	err := s.queryRow(ctx, `
@@ -164,8 +164,8 @@ func (s *pullSession) upsertPulledExperimentAssignment(ctx context.Context, assi
 		existingArm != assignment.Arm || existingSubject != assignment.SubjectHash ||
 		existingConfig != assignment.EffectiveConfigHash ||
 		existingConfigJSON != assignment.EffectiveConfigJSON) {
-		return fmt.Errorf("conflicting experiment assignment for %s/%s",
-			assignment.ReviewUnitKind, assignment.ReviewUnitUUID)
+		return fmt.Errorf("%w: conflicting experiment assignment for %s/%s",
+			errSyncRowRejected, assignment.ReviewUnitKind, assignment.ReviewUnitUUID)
 	}
 	_, err = s.exec(ctx, `
 		INSERT INTO experiment_assignments (
