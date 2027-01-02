@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"path/filepath"
 	"strings"
+
+	kitdaemon "go.kenn.io/kit/daemon"
 
 	"go.kenn.io/roborev/internal/config"
 )
@@ -39,7 +42,7 @@ func ResolveBrowserEndpoint(ctx context.Context, web config.WebConfig, hasCreden
 	if len(web.AllowedOrigins) != 0 && (!hasCredential || web.AuthMode != "") {
 		return BrowserEndpoint{}, fmt.Errorf("allowed_origins requires token or shared key authentication")
 	}
-	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", web.Listen)
+	listener, err := kitdaemon.ListenWithSavedPort(ctx, web.Listen, filepath.Join(config.DataDir(), "web.port"), nil)
 	if err != nil {
 		return BrowserEndpoint{}, fmt.Errorf("listen for browser traffic: %w", err)
 	}

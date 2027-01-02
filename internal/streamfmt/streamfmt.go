@@ -3,7 +3,6 @@ package streamfmt
 import (
 	"bufio"
 	"encoding/json/v2"
-	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -88,21 +87,6 @@ func WriterIsTerminal(w io.Writer) bool {
 		return term.IsTerminal(int(f.Fd()))
 	}
 	return false
-}
-
-// PrintMarkdownOrPlain renders text as styled Markdown for a terminal and
-// writes it unchanged otherwise.
-func PrintMarkdownOrPlain(w io.Writer, text string) {
-	if !WriterIsTerminal(w) {
-		_, _ = fmt.Fprintln(w, text)
-		return
-	}
-	width := TerminalWidth(w)
-	for _, line := range RenderMarkdownLines(
-		text, width, width, GlamourStyle(), 2, ResolveColorProfile(),
-	) {
-		_, _ = fmt.Fprintln(w, line)
-	}
 }
 
 // sanitizeControl strips ANSI escapes and control characters. Newlines become

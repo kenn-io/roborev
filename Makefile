@@ -434,12 +434,12 @@ actions-lock-check-local: gh-actions-lock-install
 actions-lock-check: gh-actions-lock-install
 	gh actions-lock --verify
 
+# renovate: datasource=go depName=go.kenn.io/kit
+KIT_VERSION := v0.86.0
+
 .PHONY: lint-workflow-retries
 lint-workflow-retries:
-	GOOS= GOARCH= go run go.kenn.io/kit/cmd/kennlint@v0.47.3 workflow-retries
-
-# The installer generator needs newer templates than the kit release in go.mod provides.
-KIT_VERSION := v0.72.1-0.20261225164001-19e5e43c1795
+	GOOS= GOARCH= go run go.kenn.io/kit/cmd/kennlint@$(KIT_VERSION) workflow-retries
 
 .PHONY: install-scripts install-scripts-check
 install-scripts install-scripts-check:

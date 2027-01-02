@@ -494,7 +494,7 @@ func (wp *WorkerPool) reconcileTokenCostCandidate(
 		}
 		fetchedSessions = append(fetchedSessions, fetched)
 	}
-	fetched := aggregateTokenUsages(fetchedSessions)
+	fetched := backfill.AggregateTokenUsages(fetchedSessions)
 	if fetched == nil {
 		return false, nil
 	}
@@ -532,7 +532,9 @@ func setReconciledSessions(fetched *tokens.Usage, sessionID string, sessionIDs [
 	if expectedSessions > len(sessionIDs) {
 		*fetched = tokens.Usage{CostUSD: fetched.CostUSD, HasCost: fetched.HasCost}
 	}
-	setTokenUsageSessions(fetched, sessionID, sessionIDs, len(sessionIDs))
+	fetched.ThreadID = sessionID
+	fetched.ProviderSessionIDs = sessionIDs
+	fetched.ExpectedProviderSessions = len(sessionIDs)
 }
 
 func tokenUsageProviderSessions(candidate jobcost.TokenCostCandidate) ([]string, int) {

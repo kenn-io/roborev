@@ -16,13 +16,7 @@ type EnqueueJobBody = EnqueueRequest
 
 type GoalReviewBody = GoalGateRequest
 
-type MarkJobAppliedBody = JobIDRequest
-
 type CancelJobBody = CancelJobRequest
-
-type CreateFixJobBody = FixJobRequest
-
-type MarkJobRebasedBody = JobIDRequest
 
 type RerunJobBody = RerunJobRequest
 

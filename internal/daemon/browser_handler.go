@@ -14,7 +14,6 @@ import (
 
 	"go.kenn.io/roborev/internal/daemon/browser"
 	"go.kenn.io/roborev/internal/daemonapi"
-	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/storage/listing"
 )
@@ -57,6 +56,7 @@ var browserAPIRoutes = map[routeKey]routePolicy{
 	{http.MethodPost, "/api/review/close"}:           mutationRoute,
 	{http.MethodPost, "/api/comment"}:                mutationRoute,
 	{http.MethodPost, "/api/telemetry/events"}:       mutationRoute,
+	{http.MethodPost, promoClaimPath}:                mutationRoute,
 }
 
 type browserPrincipalContextKey struct{}
@@ -294,10 +294,6 @@ func projectBrowserReviewJob(job storage.ReviewJob, principal browser.BrowserPri
 	if job.Status == storage.JobStatusFailed {
 		errorMessage = job.Error
 	}
-	displayPrompt := job.Prompt
-	if job.IsFixJob() {
-		displayPrompt = prompt.DisplayFixPlanPrompt(displayPrompt)
-	}
 	return browserReviewJob{
 		Readable: job.IsReadableReview(),
 		ID:       job.ID, RepoID: job.RepoID, CommitID: job.CommitID,
@@ -306,7 +302,7 @@ func projectBrowserReviewJob(job storage.ReviewJob, principal browser.BrowserPri
 		CommandLine: commandLine,
 		JobType:     job.JobType, Status: job.Status, Error: errorMessage,
 		EnqueuedAt: job.EnqueuedAt, StartedAt: job.StartedAt,
-		FinishedAt: job.FinishedAt, Prompt: displayPrompt,
+		FinishedAt: job.FinishedAt, Prompt: job.Prompt,
 		RetryCount: job.RetryCount, Agentic: job.Agentic,
 		PromptPrebuilt: job.PromptPrebuilt, ReviewType: job.ReviewType,
 		PatchID: job.PatchID, OutputPrefix: job.OutputPrefix,

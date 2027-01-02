@@ -33,10 +33,11 @@ func TestClaudeStrictReviewRunsLockedDownSession(t *testing.T) {
 		`"tools":["Read","Glob","Grep","StructuredOutput","mcp__sources__read","mcp__sources__find"],` +
 		`"mcp_servers":[{"name":"sources","status":"connected"}]}`
 	mock := mockAgentCLI(t, MockCLIOpts{
-		HelpOutput:  claudeStrictHelp,
-		CaptureArgs: true,
-		CaptureEnv:  true,
-		StdoutLines: []string{initLine, `{"type":"result","result":"{\"findings\":[]}"}`},
+		HelpOutput:   claudeStrictHelp,
+		CaptureArgs:  true,
+		CaptureStdin: true,
+		CaptureEnv:   true,
+		StdoutLines:  []string{initLine, `{"type":"result","result":"{\"findings\":[]}"}`},
 	})
 	userDir := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", userDir)
@@ -76,9 +77,12 @@ func TestClaudeStrictReviewRunsLockedDownSession(t *testing.T) {
 	// the repo through a symlink shows whether PWD was set to the repo.
 	repo := filepath.Join(t.TempDir(), "repo-link")
 	require.NoError(t, os.Symlink(t.TempDir(), repo))
-	out, err := strict.ReviewWithSchema(t.Context(), repo, "HEAD", "prompt", jsontext.Value(`{"type":"object"}`), nil)
+	out, err := strict.ReviewWithSchema(t.Context(), repo, "HEAD", "Review @../file", jsontext.Value(`{"type":"object"}`), nil)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"findings":[]}`, string(out))
+	stdin, err := os.ReadFile(mock.StdinFile)
+	require.NoError(t, err)
+	assert.Equal(t, `Review \@../file`, string(stdin))
 	assert.Contains(t, readMockEnv(t, mock.EnvFile), "PWD="+repo)
 	assert.Equal(t, []string{
 		"-p", "--verbose", "--output-format", "stream-json",

@@ -54,9 +54,7 @@ func openTestPgPoolRawAtVersion(t *testing.T, version int) *PgPool {
 	// Wipe any pre-existing roborev schema so we start clean.
 	_, err = pool.pool.Exec(ctx, `DROP SCHEMA IF EXISTS roborev CASCADE`)
 	require.NoError(t, err, "drop existing roborev schema")
-	// The fixture omits indexes that EnsureSchema creates outside the embedded
-	// schema, so an upgraded fixture lacks them. Later tests share the schema
-	// and must not inherit one that no real database has.
+	// Don't leave a partial fixture for later tests that share the schema.
 	t.Cleanup(func() {
 		_, err := pool.pool.Exec(context.WithoutCancel(ctx), `DROP SCHEMA IF EXISTS roborev CASCADE`)
 		require.NoError(t, err, "drop fixture roborev schema")
@@ -99,6 +97,29 @@ func openTestPgPoolRawAtVersion(t *testing.T, version int) *PgPool {
 	require.NoError(t, err, "seed schema_version")
 
 	return pool
+}
+
+func TestIntegration_EnsureSchema_RestoresJobIndexes(t *testing.T) { //nolint:paralleltest // shares the roborev schema at TEST_POSTGRES_URL
+	// First setup records v23 before creating any of these indexes.
+	pool := openTestPgPoolRawAtVersion(t, 23)
+	ctx := t.Context()
+	want := []string{"idx_review_jobs_branch", "idx_review_jobs_job_type", "idx_review_jobs_patch_id", "idx_review_jobs_panel"}
+	checkIndexes := func() {
+		t.Helper()
+		require.NoError(t, pool.EnsureSchema(ctx))
+		var indexes []string
+		require.NoError(t, pool.pool.QueryRow(ctx, `
+			SELECT array_agg(indexname::text) FROM pg_indexes
+			WHERE schemaname = 'roborev' AND tablename = 'review_jobs' AND indexname = ANY($1)
+		`, want).Scan(&indexes))
+		require.ElementsMatch(t, want, indexes)
+	}
+	checkIndexes()
+
+	// A database already at the current version can also be missing just one.
+	_, err := pool.pool.Exec(ctx, `DROP INDEX roborev.idx_review_jobs_panel`)
+	require.NoError(t, err)
+	checkIndexes()
 }
 
 func TestPostgresMigration_SessionCLIFromV24(t *testing.T) { //nolint:paralleltest // shares the roborev schema in the PostgreSQL database at TEST_POSTGRES_URL

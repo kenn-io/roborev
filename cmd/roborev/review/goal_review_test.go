@@ -60,7 +60,7 @@ func TestGoalReviewDaemonEnqueue(t *testing.T) {
 				requests := make(chan daemonapi.EnqueueRequest, 1)
 				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Path == "/api/ping" {
-						clitest.NewMockRefineState().HandlePing(w, r)
+						clitest.NewMockDaemonState().HandlePing(w, r)
 						return
 					}
 					assert.Equal("/api/enqueue", r.URL.Path)

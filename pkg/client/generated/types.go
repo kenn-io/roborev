@@ -2989,16 +2989,6 @@ func (f FindingStatsRow) Validate() error {
 	return errors
 }
 
-type FixJobRequest struct {
-	// Schema A URL to the JSON Schema for this object.
-	Schema      *string `json:"$schema,omitempty"`
-	GitRef      *string `json:"git_ref,omitempty"`
-	ParentJobID int64   `json:"parent_job_id"`
-	PlanFirst   *bool   `json:"plan_first,omitempty"`
-	Prompt      *string `json:"prompt,omitempty"`
-	StaleJobID  *int64  `json:"stale_job_id,omitempty"`
-}
-
 type GoalGateRequest struct {
 	Candidate *Candidate `json:"candidate,omitempty"`
 	PlanFile  *string    `json:"plan_file,omitempty"`
@@ -3168,12 +3158,6 @@ func (i Input) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(i))
 }
 
-type JobIDRequest struct {
-	// Schema A URL to the JSON Schema for this object.
-	Schema *string `json:"$schema,omitempty"`
-	JobID  int64   `json:"job_id"`
-}
-
 type JobInvocationsOutputBody struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema      *string            `json:"$schema,omitempty"`
@@ -3209,16 +3193,6 @@ type JobStats struct {
 	Running   int64  `json:"running"`
 	Skipped   int64  `json:"skipped"`
 	Total     *int64 `json:"total,omitempty"`
-}
-
-type JobStatusOutputBody struct {
-	// Schema A URL to the JSON Schema for this object.
-	Schema *string `json:"$schema,omitempty"`
-	Status string  `json:"status" validate:"required"`
-}
-
-func (j JobStatusOutputBody) Validate() error {
-	return runtime.ConvertValidatorError(typesValidator.Struct(j))
 }
 
 type JobTypeStats struct {

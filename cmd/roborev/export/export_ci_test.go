@@ -34,7 +34,7 @@ func writeCIMetricsTestPage(t *testing.T, w http.ResponseWriter, truncated bool,
 func TestExportCIMetricsCmdFollowsCursors(t *testing.T) {
 	assert := assert.New(t)
 	var calls []string
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 		Routes: map[string]http.HandlerFunc{"/api/export/ci-metrics": func(w http.ResponseWriter, r *http.Request) {
 			calls = append(calls, r.URL.RawQuery)
 			assert.Equal(http.MethodGet, r.Method)
@@ -69,7 +69,7 @@ func TestExportCIMetricsCmdFollowsCursors(t *testing.T) {
 
 func TestExportCIMetricsCmdRejectsEmptyCursor(t *testing.T) {
 	var daemonHit atomic.Bool
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 		Routes: map[string]http.HandlerFunc{"/api/export/ci-metrics": func(w http.ResponseWriter, r *http.Request) {
 			daemonHit.Store(true)
 			writeCIMetricsTestPage(t, w, false, new("cursor-1"), []map[string]any{})
@@ -94,7 +94,7 @@ func TestExportCIMetricsCmdRejectsEmptyCursor(t *testing.T) {
 func TestExportCIMetricsCmdLegacyFlagSetsQueryParam(t *testing.T) {
 	assert := assert.New(t)
 	var sawLegacy string
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 		Routes: map[string]http.HandlerFunc{"/api/export/ci-metrics": func(w http.ResponseWriter, r *http.Request) {
 			sawLegacy = r.URL.Query().Get("legacy")
 			writeCIMetricsTestPage(t, w, false, nil, []map[string]any{
@@ -112,7 +112,7 @@ func TestExportCIMetricsCmdWithoutLegacyFlagOmitsQueryParam(t *testing.T) {
 	assert := assert.New(t)
 	var sawLegacy string
 	sawParam := false
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 		Routes: map[string]http.HandlerFunc{"/api/export/ci-metrics": func(w http.ResponseWriter, r *http.Request) {
 			sawParam = r.URL.Query().Has("legacy")
 			sawLegacy = r.URL.Query().Get("legacy")

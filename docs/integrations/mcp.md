@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-22
+last_edited: 2026-12-30
 title: MCP Server
 description: Expose roborev review data to AI agents over the Model Context Protocol using stdio or streamable HTTP
 ---
@@ -43,6 +43,16 @@ the global `--server` flag to target a specific daemon. HTTP installation
 requires `--transport http --url <daemon MCP URL>` and uses the existing daemon
 endpoint. Enable `[mcp]` in that daemon's config as described below.
 Installation does not start or restart the daemon.
+
+For Codex over stdio, setup saves the absolute path of `ROBOREV_DATA_DIR` if
+you've set it. Run setup again with the new path after moving your data. If you
+move back to the default folder, remove `ROBOREV_DATA_DIR` from
+`[mcp_servers.roborev.env]` in Codex's `config.toml`. Rerunning setup with the
+variable unset keeps the saved path.
+
+If you start Codex from a desktop icon, it won't inherit your shell variables.
+Set `auth_key_file` in your data directory's `config.toml` and use `--server`
+during setup to save a specific daemon address in the Codex configuration.
 
 When the daemon has an auth key source configured, use the default stdio
 transport. The HTTP installers (`mcp install --transport http` and
@@ -122,9 +132,9 @@ resolved independently of a hook `--config` path, using its normal home or
 Skill updates preserve the installed mode unless `--mcp` or `--mcp=false` is
 explicitly supplied. Use `roborev agent skills install --mcp=false` and
 reinstall hooks without `--mcp` to return to CLI mode. Existing MCP
-registrations remain. Review creation and the refine CLI still use the CLI; no
-MCP tool starts a review. Missing MCP tools produce a connection error rather
-than silently switching the skill back to CLI reads.
+registrations remain. Review creation still uses the CLI; no MCP tool starts a
+review. Missing MCP tools produce a connection error rather than silently
+switching the skill back to CLI reads.
 
 ## Stdio
 

@@ -36,6 +36,9 @@ as raw Markdown at /docs/<page>.md.
   the two automation layers, batching, and hands-off setup
 - [Supplied review prompts](https://roborev.io/docs/automation/supplied-review-prompts.md):
   submit automation-owned instructions for a fixed commit or range
+- [Manual panel synthesis](https://roborev.io/docs/automation/manual-panel-synthesis.md):
+  hold panel synthesis through the daemon API, inspect member reviews, or
+  supply a complete panel inline
 - [Agent Hook](https://roborev.io/docs/agent-hook.md): bring open findings
   back into Claude Code, Codex, Copilot, Cursor, Droid, Gemini, Hermes,
   omp, Pi, Qwen, Grok Build, and ZCode sessions
@@ -45,6 +48,8 @@ as raw Markdown at /docs/<page>.md.
 - [CLI commands](https://roborev.io/docs/commands.md): direct agent workflow,
   job IDs and refs, server selection, output modes, error recovery, exit codes,
   environment variables, and command flags
+- [Review history search](https://roborev.io/docs/search.md): search completed
+  reviews by keyword, meaning, repository, branch, time, verdict, and state
 - [Terminal UI](https://roborev.io/docs/integrations/tui.md): the review queue
   in the terminal
 - [Browser UI](https://roborev.io/docs/web-ui.md): the review workspace,
@@ -65,13 +70,9 @@ as raw Markdown at /docs/<page>.md.
   `/roborev-fix`, `/roborev-refine`, `/roborev-superpowers`,
   `/roborev-setup-review`, `/roborev-kata-swarm`, and review skills
 - [Code analysis and refactoring](https://roborev.io/docs/guides/assisted-refactoring.md):
-  `roborev analyze` types and `roborev fix`
-- [Auto-fix with refine](https://roborev.io/docs/guides/auto-fixing.md): the
-  fix, re-review, repeat loop
+  `roborev analyze` types and `--fix`
 - [Repository management](https://roborev.io/docs/guides/repository-management.md):
   registering repos, worktrees, exclusions
-- [Background tasks](https://roborev.io/docs/advanced/background-tasks.md):
-  `roborev run` and task jobs
 - [Subagent review panels](https://roborev.io/docs/advanced/subagent-review-panels.md):
   multi-reviewer panels with synthesis
 - [Custom review types](https://roborev.io/docs/advanced/custom-review-types.md):

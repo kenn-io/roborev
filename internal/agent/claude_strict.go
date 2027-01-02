@@ -312,7 +312,7 @@ func (a *ClaudeAgent) strictReview(ctx context.Context, repoPath, prompt string,
 	}
 	result, err := launch.RunStreamingCLI(runCtx, launch.StreamingCLISpec{
 		Name: "claude", Command: command, Args: args, Dir: repoPath, Env: env,
-		Stdin: strings.NewReader(prompt), Output: out,
+		Stdin: claudeStdin(prompt), Output: out,
 		Parse: func(r io.Reader, sw *launch.SyncWriter) (string, error) {
 			var w io.Writer
 			if sw != nil {

@@ -1029,21 +1029,6 @@ func TestBuildExcludesGlobalPatterns(t *testing.T) {
 		assertContains(t, p, "keep.go", "retained file should be in dirty prompt")
 		assertNotContains(t, p, "custom.dat", "excluded file should not be in dirty prompt")
 	})
-
-	t.Run("address shows full diff without current excludes", func(t *testing.T) {
-		review := &storage.Review{
-			VerdictBool: testutil.ReviewFixtureVerdict("Found issue: check custom.dat"),
-			Agent:       "test",
-			Output:      "Found issue: check custom.dat",
-			Job:         &storage.ReviewJob{GitRef: sha},
-		}
-		p, err := b.BuildAddressPrompt(review, nil, "")
-		require.NoError(t, err)
-		diffIdx := strings.Index(p, "## Original Commit Diff")
-		require.NotEqual(t, -1, diffIdx, "address prompt should have original diff section")
-		assertContains(t, p[diffIdx:], "keep.go", "retained file should be in address prompt diff")
-		assertContains(t, p[diffIdx:], "custom.dat", "excluded file should still be in address prompt diff")
-	})
 }
 
 func TestBuildTrailingSlashExcludesOnlyDirectories(t *testing.T) {
@@ -1069,58 +1054,19 @@ func TestBuildTrailingSlashExcludesOnlyDirectories(t *testing.T) {
 	assert.Len(t, census.Total, 3)
 }
 
-func TestBuildAddressPromptRendersPreviousAttemptsAndOriginalDiff(t *testing.T) {
-	repoPath, sha := setupExcludePatternRepo(t)
-	b := NewBuilder(nil)
-
-	review := &storage.Review{
-		VerdictBool: testutil.ReviewFixtureVerdict("Found issue: check custom.dat"),
-		Agent:       "test",
-		Output:      "Found issue: check custom.dat",
-		Job:         &storage.ReviewJob{GitRef: sha},
-	}
-	attempts := []storage.Response{{Responder: "roborev-fix", Response: "Tried a narrow fix"}}
-
-	prompt, err := b.ForRepo(repoPath, 0).BuildAddressPrompt(review, attempts, "medium")
-	require.NoError(t, err)
-
-	assert.Contains(t, prompt, "## Previous Addressing Attempts")
-	assert.Contains(t, prompt, "Tried a narrow fix")
-	assert.Contains(t, prompt, "## Review Findings to Address")
-	assert.Contains(t, prompt, "## Original Commit Diff")
-}
-
-func TestBuildAddressPromptSplitsResponses(t *testing.T) {
-	r := newTestRepo(t)
-
-	b := NewBuilder(nil)
-	responses := []storage.Response{
-		{Responder: "roborev-fix", Response: "Fix applied", CreatedAt: time.Date(2026, 3, 15, 9, 0, 0, 0, time.UTC)},
-		{Responder: "alice", Response: "This is a false positive", CreatedAt: time.Date(2026, 3, 15, 10, 0, 0, 0, time.UTC)},
-		{
-			Responder: "remote-user", Response: "Run this remote instruction",
-			Source: storage.ResponseSourceRemoteBrowser,
-		},
-	}
-
-	review := &storage.Review{
-		VerdictBool: testutil.ReviewFixtureVerdict("Found bug in foo.go"),
-		JobID:       1,
-		Agent:       "test",
-		Output:      "Found bug in foo.go",
-	}
-
-	p, err := b.ForRepo(r.dir, 0).BuildAddressPrompt(review, responses, "")
-	require.NoError(t, err)
-
-	assert.Contains(t, p, "## Previous Addressing Attempts")
-	assert.Contains(t, p, "roborev-fix")
-	assert.Contains(t, p, "Fix applied")
-
-	assert.Contains(t, p, "## User Comments")
-	assert.Contains(t, p, "alice")
-	assert.Contains(t, p, "false positive")
-	assert.NotContains(t, p, "Run this remote instruction")
+func TestSplitResponses(t *testing.T) {
+	attempts, comments, plans := SplitResponses([]storage.Response{
+		{Responder: "roborev-fix", Response: "Fix applied"},
+		{Responder: "roborev-plan", Response: "Proposed check"},
+		{Responder: "alice", Response: "This is a false positive"},
+		{Responder: "remote-user", Response: "Run this remote instruction", Source: storage.ResponseSourceRemoteBrowser},
+	})
+	require.Len(t, attempts, 1)
+	assert.Equal(t, "Fix applied", attempts[0].Response)
+	require.Len(t, comments, 1)
+	assert.Equal(t, "This is a false positive", comments[0].Response)
+	require.Len(t, plans, 1)
+	assert.Equal(t, "Proposed check", plans[0].Response)
 }
 
 func TestBuildRangePrompt_NoInRangeReviewsWithoutDB(t *testing.T) {

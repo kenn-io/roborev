@@ -84,8 +84,7 @@ the Agent Hook's risks before offering to install it.
     sessions with exact review IDs. See [Agent Hook](agent-hook.md).
 - **Fix and refine.** `/roborev-fix` addresses open findings from inside the
     agent session; `/roborev-refine` re-reviews and fixes a whole branch until
-    every review passes. See [Agent Skills](guides/agent-skills.md) and
-    [Auto-Fix with Refine](guides/auto-fixing.md).
+    every review passes. See [Agent Skills](guides/agent-skills.md).
 
 ## Documentation map
 
@@ -123,13 +122,11 @@ the Agent Hook's risks before offering to install it.
     [Reviewing Code](guides/reviewing-code.md),
     [Responding to Reviews](guides/responding-to-reviews.md),
     [Agent Skills](guides/agent-skills.md),
-    [Code Analysis](guides/assisted-refactoring.md),
-    [Auto-Fix with Refine](guides/auto-fixing.md), and
+    [Code Analysis](guides/assisted-refactoring.md), and
     [Repository Management](guides/repository-management.md).
 
 - **Advanced**
 
-    [Background Tasks](advanced/background-tasks.md),
     [Subagent Review Panels](advanced/subagent-review-panels.md),
     [Custom Review Types](advanced/custom-review-types.md),
     [Custom Tasks](advanced/custom-tasks.md), [ACP](advanced/acp.md),

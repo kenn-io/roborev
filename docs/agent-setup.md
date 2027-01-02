@@ -73,13 +73,14 @@ also prints a configuration playbook you can use in steps 5 and 7.
 
 The git hooks are the core of roborev. A post-commit hook queues a background
 review of every commit. A post-applypatch hook does the same for commits made by
-`git am`. A pre-push hook flushes any batched commits before a push. None of
-these hooks block commits or pushes.
+`git am`. A post-rewrite hook remaps reviews after a rebase or amend. A pre-push
+hook flushes any batched commits before a push. None of these hooks block
+commits or pushes.
 
 Explain to the user that `roborev init` will:
 
-- Install the post-commit, post-applypatch, and pre-push hooks. If the
-    repository uses a hook manager such as Husky through `core.hooksPath`,
+- Install the post-commit, post-rewrite, pre-push, and post-applypatch hooks. If
+    the repository uses a hook manager such as Husky through `core.hooksPath`,
     roborev installs into that directory. For where roborev will and will not
     write hooks, see the "Git Hook Maintenance" section of
     <https://roborev.io/docs/guides/repository-management.md>.
@@ -219,11 +220,10 @@ user whether to install it. Do not install it by default.
     tokens. The fix stays scoped to the current task, and valid findings outside
     that scope are left open for the user, but the agent still edits code the
     user did not directly ask it to touch.
-- **It edits the working tree in the live session.** Unlike background fix jobs,
-    which run in isolated worktrees, hook-triggered fixes happen in the user's
-    checkout, inside the running agent session. If the agent runs with broad
-    permissions (auto-approve, "yolo", or bypass modes), those edits and any
-    commits happen without a prompt.
+- **It edits the working tree in the live session.** Hook-triggered fixes happen
+    in the user's checkout, inside the running agent session. If the agent runs
+    with broad permissions (auto-approve, "yolo", or bypass modes), those edits
+    and any commits happen without a prompt.
 - **Review text becomes agent instructions.** Findings are written by an AI
     reviewer that read the diff. Code from an untrusted source, such as a
     contributor's branch, can try to steer the reviewer, and those findings then

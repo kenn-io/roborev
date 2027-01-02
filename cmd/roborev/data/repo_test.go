@@ -196,8 +196,8 @@ func TestRepoCommandsUseDaemonAPI(t *testing.T) {
 			source := map[string]any{"id": 11, "name": "source", "root_path": root, "created_at": "2026-01-01T00:00:00Z"}
 			target := map[string]any{"id": 22, "name": "target", "root_path": newPath, "created_at": "2026-01-01T00:00:00Z"}
 			var calls []string
-			clitest.NewMockDaemon(t, clitest.MockRefineHooks{
-				OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
+			clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
+				OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockDaemonState) bool {
 					if !strings.HasPrefix(r.URL.Path, "/api/repos") {
 						return false
 					}
@@ -281,8 +281,8 @@ func TestRepoCommandsRejectMissingReviewCounts(t *testing.T) {
 		{"show", []string{"show", "source"}, "/api/repos/detail", map[string]any{"repo": map[string]any{"id": 11, "name": "source", "root_path": "/source", "created_at": "2026-01-01T00:00:00Z"}, "open_reviews": 4}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			clitest.NewMockDaemon(t, clitest.MockRefineHooks{
-				OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
+			clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
+				OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockDaemonState) bool {
 					if r.URL.Path != tc.path {
 						return false
 					}
@@ -303,7 +303,7 @@ func TestRepoCommandsRejectMissingReviewCounts(t *testing.T) {
 }
 
 func TestRepoListAlignsWideNames(t *testing.T) {
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{Routes: map[string]http.HandlerFunc{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{Routes: map[string]http.HandlerFunc{
 		"/api/repos": func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repos": []map[string]any{
@@ -327,8 +327,8 @@ func TestRepoCommandsCancelBeforeMutation(t *testing.T) {
 	for _, action := range []string{"delete", "merge"} {
 		t.Run(action, func(t *testing.T) {
 			var mutations int
-			clitest.NewMockDaemon(t, clitest.MockRefineHooks{
-				OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
+			clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
+				OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockDaemonState) bool {
 					if !strings.HasPrefix(r.URL.Path, "/api/repos") {
 						return false
 					}
@@ -365,7 +365,7 @@ func TestRepoCommandsCancelBeforeMutation(t *testing.T) {
 }
 
 func TestRepoCommandShowsDaemonError(t *testing.T) {
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 		Routes: map[string]http.HandlerFunc{"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/problem+json")
 			w.WriteHeader(http.StatusNotFound)
@@ -385,8 +385,8 @@ func TestRepoCommandsSendResolvedPathKind(t *testing.T) {
 			root := clitest.NewGitRepo(t).Dir
 			clitest.Chdir(t, filepath.Dir(root))
 			var calls int
-			clitest.NewMockDaemon(t, clitest.MockRefineHooks{
-				OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
+			clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
+				OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockDaemonState) bool {
 					if !strings.HasPrefix(r.URL.Path, "/api/repos/") {
 						return false
 					}
@@ -457,7 +457,7 @@ func TestRepoCommandWaitsForMutation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/api/ping" {
-				clitest.NewMockRefineState().HandlePing(w, r)
+				clitest.NewMockDaemonState().HandlePing(w, r)
 				return
 			}
 			time.Sleep(31 * time.Second)
@@ -490,7 +490,7 @@ func TestRepoCommandsRejectAmbiguousNames(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var mutations []string
-			clitest.NewMockDaemon(t, clitest.MockRefineHooks{OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
+			clitest.NewMockDaemon(t, clitest.MockDaemonHooks{OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockDaemonState) bool {
 				if !strings.HasPrefix(r.URL.Path, "/api/repos/") {
 					return false
 				}
@@ -523,7 +523,7 @@ func TestRepoCommandsRejectAmbiguousNames(t *testing.T) {
 
 func TestRepoRenameRecoveryHintUsesStoredPath(t *testing.T) {
 	stalePath := filepath.Join(t.TempDir(), "removed-checkout")
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{Routes: map[string]http.HandlerFunc{"/api/repos/rename": func(w http.ResponseWriter, r *http.Request) {
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{Routes: map[string]http.HandlerFunc{"/api/repos/rename": func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"repo": map[string]any{"id": 1, "name": "widgets", "root_path": stalePath, "created_at": "2026-01-01T00:00:00Z"}}))
 	}}})
@@ -586,8 +586,8 @@ func mountFakeRepoDaemon(t *testing.T, repos []*fakeTrackedRepo) *[]string {
 		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"status": status, "detail": detail}))
 	}
 
-	clitest.NewMockDaemon(t, clitest.MockRefineHooks{
-		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
+	clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
+		OnUnhandled: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockDaemonState) bool {
 			if !strings.HasPrefix(r.URL.Path, "/api/repos/") {
 				return false
 			}
@@ -954,7 +954,7 @@ func TestRepoCommandsBareLocalGitRepoDisambiguation(t *testing.T) {
 	t.Run("propagates non-404 daemon error from name lookup", func(t *testing.T) {
 		clitest.Chdir(t, filepath.Dir(localRepo))
 		var pathChecks int
-		clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+		clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 			Routes: map[string]http.HandlerFunc{
 				"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Query().Get("by_path") == "true" {
@@ -976,7 +976,7 @@ func TestRepoCommandsBareLocalGitRepoDisambiguation(t *testing.T) {
 
 	t.Run("propagates non-404 daemon error from path lookup", func(t *testing.T) {
 		clitest.Chdir(t, filepath.Dir(localRepo))
-		clitest.NewMockDaemon(t, clitest.MockRefineHooks{
+		clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
 			Routes: map[string]http.HandlerFunc{
 				"/api/repos/detail": func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "application/problem+json")

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"os/exec"
 	"runtime"
 	"time"
@@ -11,7 +12,8 @@ const browserOpenerFailureWindow = 250 * time.Millisecond
 var (
 	browserGOOS         = runtime.GOOS
 	startBrowserCommand = func(name string, args ...string) (func() error, error) {
-		command := exec.Command(name, args...)
+		// The opener can outlive the CLI command that starts it.
+		command := exec.CommandContext(context.Background(), name, args...)
 		if err := command.Start(); err != nil {
 			return nil, err
 		}

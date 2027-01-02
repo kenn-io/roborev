@@ -68,20 +68,6 @@ func TestACPAgentCommandLine(t *testing.T) {
 	assert.Equal(t, agent.CommandLine(), agentic.CommandLine())
 }
 
-func TestCommandLineForPlanningShowsACPReadOnlyMode(t *testing.T) {
-	acpAgent := NewACPAgent("acp-agent")
-	acpAgent.Args = []string{"--quiet"}
-	acpAgent.Mode = "auto-approve"
-	acpAgent.ReadOnlyMode = "plan"
-	acpAgent.AutoApproveMode = "auto-approve"
-	acpAgent.Agentic = true
-
-	commandLine := CommandLineForPlanning(acpAgent)
-	assert.Contains(t, commandLine, "ACP mode: plan")
-	assert.NotContains(t, commandLine, "auto-approve")
-	assert.Contains(t, commandLine, "acp-agent --quiet")
-}
-
 func TestNewACPAgentFromConfigDisableModeNegotiation(t *testing.T) {
 	t.Parallel()
 
@@ -1035,7 +1021,7 @@ func TestACPAgentReviewPrompt(t *testing.T) {
 				ctx = context.WithValue(ctx, planningContextKey{}, true)
 			}
 			repo := t.TempDir()
-			_, err = agent.Review(ctx, repo, "sample-sha", "sample instructions", io.Discard)
+			_, err = agent.Review(ctx, repo, "sample-sha", "Compare @file and @../file", io.Discard)
 			require.NoError(t, err)
 			data, err := os.ReadFile(promptFile)
 			require.NoError(t, err)
@@ -1046,7 +1032,7 @@ func TestACPAgentReviewPrompt(t *testing.T) {
 			text := request.Prompt[0].Text.Text
 			assert.Contains(t, text, "sample-sha")
 			assert.Contains(t, text, repo)
-			assert.Contains(t, text, "sample instructions")
+			assert.Contains(t, text, `Compare @file and \@../file`)
 			assert.Equal(t, tc.notice, strings.Contains(text, readOnlyReviewNotice))
 		})
 	}

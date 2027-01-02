@@ -11,9 +11,9 @@ digraph roborev_triage {
   start [shape=oval label="Agent Hook reminder"];
   busy [shape=diamond label="User's request unfinished?"];
   finish [label="Finish it first"];
-  scope [label="Open only the named job IDs;\nnever roborev fix --open or --list"];
+  scope [label="Open only the named job IDs;\nnever look for others"];
   hold [shape=diamond label="User asked to see findings first,\nto pause, or waiting on the user's answer?"];
-  report [label="Open only the named job IDs;\nnever roborev fix --open or --list;\ntriage without editing;\nreport each disposition,\nunder any pending question"];
+  report [label="Open only the named job IDs;\nnever look for others;\ntriage without editing;\nreport each disposition,\nunder any pending question"];
   triage [shape=diamond label="Which disposition fits\neach finding?"];
   fix [label="Fix: smallest change, tested"];
   decline [label="Decline: record why"];
@@ -64,10 +64,47 @@ and only those IDs. Fix reachable defects with the smallest change that stays
 inside the user's current task, decline or disprove the rest with a recorded
 reason, and ask the user about anything that would grow the task. Then return
 to the work this reminder interrupted.`,
+	`Triage the review job IDs named in this reminder with the roborev-fix skill:
+
+~~~dot
+digraph roborev_triage {
+  node [shape=box];
+  start [shape=oval label="Agent Hook reminder"];
+  busy [shape=diamond label="User's request unfinished?"];
+  finish [label="Finish it first"];
+  scope [label="Open only the named job IDs;\nnever roborev fix --open or --list"];
+  hold [shape=diamond label="User asked to see findings first,\nto pause, or waiting on the user's answer?"];
+  report [label="Open only the named job IDs;\nnever roborev fix --open or --list;\ntriage without editing;\nreport each disposition,\nunder any pending question"];
+  triage [shape=diamond label="Which disposition fits\neach finding?"];
+  fix [label="Fix: smallest change, tested"];
+  decline [label="Decline: record why"];
+  invalid [label="Invalid: record evidence"];
+  ask [label="Ask user: recommend"];
+  record [label="Comment per finding;\nclose reviews with no Ask"];
+  done [label="Run the completion command\nor tool, if given"];
+  resume [shape=oval label="Return to the interrupted work"];
+  held [label="Run the completion command\nor tool, if given"];
+  wait [shape=oval label="Wait for the user's decision"];
+  start -> busy;
+  busy -> finish [label="yes"];
+  busy -> hold [label="no"];
+  finish -> hold;
+  hold -> report [label="yes"];
+  hold -> scope [label="no"];
+  scope -> triage;
+  triage -> fix [label="reachable defect,\nsmall fix in the task"];
+  triage -> decline [label="true, not worth it now"];
+  triage -> invalid [label="stale, unreachable, wrong"];
+  triage -> ask [label="outside the task, unclear,\nor new surface"];
+  fix -> record; decline -> record; invalid -> record; ask -> record;
+  record -> done; done -> resume;
+  report -> held; held -> wait;
+}
+~~~`,
 }
 
 // IsBuiltinInstruction reports whether s is empty or a shipped default.
-// The current diagram must match apart from outer whitespace; historical prose
+// The current diagram must match apart from outer whitespace; historical
 // defaults also allow hand wrapping.
 func IsBuiltinInstruction(s string) bool {
 	trimmed := strings.TrimSpace(s)

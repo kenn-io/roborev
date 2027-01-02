@@ -126,17 +126,6 @@ func TestReviewFileCoverageForUnsupportedCompletionStaysUnknown(t *testing.T) {
 	review, err := tc.DB.GetReviewByJobID(job.ID)
 	require.NoError(t, err)
 	assert.Nil(t, review.FileCoverage)
-
-	fix, err := tc.DB.EnqueueJob(storage.EnqueueOpts{
-		RepoID: tc.Repo.ID, Agent: "test", GitRef: "fix", JobType: storage.JobTypeFix,
-	})
-	require.NoError(t, err)
-	_, err = tc.DB.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'running' WHERE id = ?`, fix.ID)
-	require.NoError(t, err)
-	require.NoError(t, tc.DB.CompleteFixJob(fix.ID, "test", "fix output", ""))
-	fixReview, err := tc.DB.GetReviewByJobID(fix.ID)
-	require.NoError(t, err)
-	assert.Nil(t, fixReview.FileCoverage)
 }
 
 // An agent shown an empty diff answers that it found no issues, which reads as

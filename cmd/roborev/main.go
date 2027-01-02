@@ -59,11 +59,9 @@ func newRootCmd() *cobra.Command {
 	rootCmd.AddCommand(tuiCmd())
 	rootCmd.AddCommand(service.UICmd())
 	rootCmd.AddCommand(setup.MCPCmd())
-	rootCmd.AddCommand(fix.RefineCmd())
 	rootCmd.AddCommand(review.RunCmd())
 	rootCmd.AddCommand(fix.AnalyzeCmd())
 	rootCmd.AddCommand(report.InsightsCmd())
-	rootCmd.AddCommand(fix.FixCmd())
 	rootCmd.AddCommand(fix.CompactCmd())
 	rootCmd.AddCommand(review.PromptCmd()) // hidden alias for backward compatibility
 	rootCmd.AddCommand(export.ExportCmd())

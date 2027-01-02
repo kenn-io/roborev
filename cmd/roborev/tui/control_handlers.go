@@ -389,29 +389,13 @@ func (m model) handleCtrlSetView(
 	if v < 0 {
 		return m, controlResponse{
 			Error: fmt.Sprintf(
-				"invalid view %q (valid: queue, tasks)", params.View,
+				"invalid view %q (valid: queue)", params.View,
 			),
 		}, nil
 	}
 
-	if v == viewTasks && !m.tasksWorkflowEnabled() {
-		return m, controlResponse{
-			Error: "tasks workflow is disabled",
-		}, nil
-	}
-
-	var cmd tea.Cmd
-	if v == viewQueue {
-		// Same repair as the keyboard exits: the tasks flow may have moved
-		// the selection to a fix job no queue row resolves -- see
-		// exitTasksToQueue. A no-op when the selection still resolves
-		// (including when this call didn't come from the tasks view).
-		m, cmd = m.exitTasksToQueue()
-	} else {
-		m.currentView = v
-		cmd = m.startFetchFixJobs()
-	}
-	return m, controlResponse{OK: true}, cmd
+	m.currentView = v
+	return m, controlResponse{OK: true}, nil
 }
 
 func (m model) handleCtrlCloseReview(
@@ -469,8 +453,8 @@ func (m model) handleCtrlCloseReview(
 	// The hideClosed branch below hides the job just closed and moves the
 	// selection to an adjacent row. That is a selection change like any
 	// other and must take the shared detail-follow transition, or the
-	// detail pane (and a fix panel still bound to the just-closed job)
-	// stays pointed at it while the list highlights something else.
+	// detail pane stays pointed at it while the list highlights something
+	// else.
 	prevSelected := m.selectedJobID
 	restoreSelection := false
 	if m.hideClosed && newState &&

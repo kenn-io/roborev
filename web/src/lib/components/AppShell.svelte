@@ -30,6 +30,7 @@
   import ReviewsView from "../views/ReviewsView.svelte";
   import SettingsView from "../views/SettingsView.svelte";
   import BrandMark from "./BrandMark.svelte";
+  import PromoNotice from "./PromoNotice.svelte";
   import ReleaseNotesModal from "./ReleaseNotesModal.svelte";
   import RepoTreePicker from "./reviews/RepoTreePicker.svelte";
 
@@ -194,6 +195,7 @@
       </div>
     {/if}
   </div>
+  {#if !hosted}<PromoNotice />{/if}
   {#if actionError}
     <div class="action-error" role="alert">
       <span>{actionError}</span>

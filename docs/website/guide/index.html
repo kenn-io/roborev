@@ -147,7 +147,7 @@
           <div class="guide-copy">
             <h2>Send the finding back to your agent.</h2>
             <p>The fastest move is one keystroke: press <code>y</code> in the TUI to copy a review and paste it into your coding session. Inside Claude Code or Codex, <code>/roborev-fix</code> pulls every open failing review on the branch, fixes valid findings, explains invalid ones, runs your tests, and closes each review.</p>
-            <p>Without an open chat session, <code>roborev fix</code> hands the findings to an agent that applies changes and commits them. That new commit gets reviewed automatically. If you disagree with a finding, leave a comment and close it with the reason recorded.</p>
+            <p>The commit that fixes them gets reviewed automatically. If you disagree with a finding, leave a comment and close it with the reason recorded.</p>
             <p><a href="/docs/guides/agent-skills/">Agent skills</a> · <a href="/docs/guides/responding-to-reviews/">Responding to reviews</a></p>
           </div>
           <div class="guide-media">
@@ -164,7 +164,7 @@
           <div class="guide-copy">
             <h2>Let the session fix its own reviews.</h2>
             <p>Run <code>roborev agent setup</code> to wire Claude Code and Codex with hooks, skills, and optional <code>--mcp</code> support. For Copilot CLI, Cursor, Factory Droid, Gemini CLI, Grok Build, Hermes, omp, Pi, Qwen, or ZCode, run <code>roborev agent hook install</code>. The daemon counts turns, commits, and failed reviews per session; once a threshold is reached, it tells the active agent which open review IDs to fix.</p>
-            <p>Reminders never run <code>roborev fix</code> on their own. Only one session fixes a worktree at a time, hooks fail open if the daemon is stopped, and <code>roborev agent hook snooze</code> pauses reminders when you need quiet.</p>
+            <p>Only one session fixes a worktree at a time, hooks fail open if the daemon is stopped, and <code>roborev agent hook snooze</code> pauses reminders when you need quiet.</p>
             <p><a href="/docs/agent-hook/">Agent Hook</a></p>
           </div>
           <div class="guide-media">
@@ -187,18 +187,15 @@
         <li class="guide-stop" id="refine">
           <div class="guide-copy">
             <h2>Refine the branch before opening a pull request.</h2>
-            <p><code>roborev refine</code> picks the oldest failed review on your branch, fixes it in an isolated worktree, commits the fix, waits for re-review, and repeats. Once every commit passes, it runs a whole-branch review and loops until everything passes or <code>--max-iterations</code> is reached.</p>
-            <p>You can run the same cycle inside an agent session with <code>/roborev-refine</code>. Either way, bugs get caught and fixed before a teammate opens the PR.</p>
-            <p><a href="/docs/guides/auto-fixing/">Auto-fix with refine</a></p>
+            <p>Run <code>/roborev-refine</code> in your agent session. It reviews the whole branch, fixes the findings, commits, and re-reviews until everything passes or <code>--max-iterations</code> is reached, so bugs get fixed before a teammate sees the PR.</p>
+            <p><a href="/docs/guides/agent-skills/#refine-a-branch">Agent skills</a></p>
           </div>
           <div class="guide-media">
             <figure class="term">
               <figcaption class="term-title"><span>iterate until passing</span></figcaption>
-              <pre><code><span class="ps1">$</span> <span class="cmd">roborev refine --max-iterations 5 --min-severity high</span>
-<span class="out"># fix -> commit -> re-review -> fix ... then a whole-branch review</span>
-<span class="ps1">$</span> <span class="cmd">roborev refine --list</span>
-<span class="out"># preview which reviews would be refined, change nothing</span>
-<span class="ps1">$</span> <span class="cmd">roborev refine --since HEAD~3</span>
+              <pre><code><span class="ps1">&gt;</span> <span class="cmd">/roborev-refine --max-iterations 5</span>
+<span class="out"># review -> fix -> commit -> re-review ...</span>
+<span class="ps1">&gt;</span> <span class="cmd">/roborev-refine --since HEAD~3</span>
 <span class="out"># only the last three commits</span></code></pre>
             </figure>
           </div>

@@ -275,10 +275,6 @@ func TestServerWakesWorkerPoolWhenWorkBecomesClaimable(t *testing.T) {
 			parent := makeParent(t, f, agentName)
 			f.postTrigger("/api/job/rerun", daemonapi.RerunJobRequest{JobID: parent.ID}, http.StatusOK)
 		}},
-		{"fix", func(t *testing.T, f *fixture) {
-			parent := makeParent(t, f, agentName)
-			f.postTrigger("/api/job/fix", fixJobRequest{ParentJobID: parent.ID}, http.StatusCreated)
-		}},
 		{"goal review", func(t *testing.T, f *fixture) {
 			jobtest.RegisterGoalReviewPi(t, f.server.configWatcher.Config())
 			jobtest.GoalArtifacts(t, f.TmpDir)
@@ -309,7 +305,6 @@ func TestServerWakesWorkerPoolWhenWorkBecomesClaimable(t *testing.T) {
 			repo := testutil.NewTestRepoWithCommit(t)
 			storedRepo, err := db.GetOrCreateRepo(repo.Path())
 			require.NoError(t, err)
-			server.configWatcher.Config().FixAgent = agentName
 			f := &fixture{workerTestContext: &workerTestContext{DB: db, TmpDir: repo.Path(), Repo: storedRepo}, server: server}
 			f.postTrigger = func(path string, body any, status int) {
 				f.trigger = func() {

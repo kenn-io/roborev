@@ -51,34 +51,6 @@ func (m model) moveSelectionToJobID(id int64) model {
 	return m
 }
 
-func (m model) tasksVisibleWindow(totalJobs int) (int, int, int) {
-	tasksHelpLines := len(convertAndReflowHelpRows(taskHelpRows(), m.width))
-	visibleRows := max(m.height-(6+tasksHelpLines), 1)
-	startIdx := 0
-	if m.fixSelectedIdx >= visibleRows {
-		startIdx = m.fixSelectedIdx - visibleRows + 1
-	}
-	startIdx = min(startIdx, max(totalJobs-1, 0))
-	endIdx := min(totalJobs, startIdx+visibleRows)
-	return visibleRows, startIdx, endIdx
-}
-
-func (m *model) handleTasksMouseClick(y int) {
-	if m.fixShowHelp || len(m.fixJobs) == 0 {
-		return
-	}
-	visibleRows, start, end := m.tasksVisibleWindow(len(m.fixJobs))
-	row := y - 3 // rows start after title, header, separator
-	if row < 0 || row >= visibleRows {
-		return
-	}
-	idx := start + row
-	if idx < start || idx >= end {
-		return
-	}
-	m.fixSelectedIdx = idx
-}
-
 func (m model) handleDistractionFreeKey() (tea.Model, tea.Cmd) {
 	if m.currentView != viewQueue {
 		return m, nil
@@ -119,7 +91,6 @@ func (m model) handleEnterKey() (tea.Model, tea.Cmd) {
 	}
 	switch job.Status {
 	case storage.JobStatusDone:
-		m.reviewFromView = viewQueue
 		cmd := m.enterReviewCmd(*job)
 		return m, cmd
 	case storage.JobStatusFailed:
@@ -127,7 +98,6 @@ func (m model) handleEnterKey() (tea.Model, tea.Cmd) {
 		// persisted comments load too -- no review fetch can ever carry
 		// them for a review with no persisted row.
 		cmd := m.acceptSynthesizedFailure(job.ID, synthesizeFailedReview(job, m.currentReview))
-		m.reviewFromView = viewQueue
 		m.currentView = viewReview
 		return m, cmd
 	}
@@ -235,32 +205,17 @@ func (m model) handleBranchFilterOpenKey() (tea.Model, tea.Cmd) {
 }
 
 func (m model) handleColumnOptionsKey() (tea.Model, tea.Cmd) {
-	if m.currentView != viewQueue && m.currentView != viewTasks {
+	if m.currentView != viewQueue {
 		return m, nil
 	}
-	m.colOptionsReturnView = m.currentView
 
-	opts := []columnOption{{
-		id:      colOptionTasksWorkflow,
-		name:    "Tasks workflow",
-		enabled: m.tasksWorkflowEnabled(),
-	}}
-	if m.currentView == viewTasks {
-		for _, col := range m.taskColumnOrder {
-			opts = append(opts, columnOption{
-				id:      col,
-				name:    taskColumnDisplayName(col),
-				enabled: true,
-			})
-		}
-	} else {
-		for _, col := range m.columnOrder {
-			opts = append(opts, columnOption{
-				id:      col,
-				name:    columnDisplayName(col),
-				enabled: !m.hiddenColumns[col],
-			})
-		}
+	opts := make([]columnOption, 0, len(m.columnOrder)+2)
+	for _, col := range m.columnOrder {
+		opts = append(opts, columnOption{
+			id:      col,
+			name:    columnDisplayName(col),
+			enabled: !m.hiddenColumns[col],
+		})
 	}
 	// Add borders toggle
 	opts = append(opts, columnOption{
@@ -286,10 +241,7 @@ func (m model) handleColumnOptionsInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch msg.String() {
 	case "ctrl+d", "esc":
-		m.currentView = m.colOptionsReturnView
-		if m.currentView == viewTasks && !m.tasksWorkflowEnabled() {
-			m.currentView = viewQueue
-		}
+		m.currentView = viewQueue
 		if m.colOptionsDirty {
 			m.colOptionsDirty = false
 			return m, m.saveColumnOptions()
@@ -315,7 +267,6 @@ func (m model) handleColumnOptionsInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.syncColumnOrderFromOptions()
 			m.colOptionsDirty = true
 			m.queueColGen++
-			m.taskColGen++
 		}
 		return m, nil
 	case "k":
@@ -326,7 +277,6 @@ func (m model) handleColumnOptionsInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.syncColumnOrderFromOptions()
 			m.colOptionsDirty = true
 			m.queueColGen++
-			m.taskColGen++
 		}
 		return m, nil
 	case "space", "enter":
@@ -341,25 +291,18 @@ func (m model) toggleColumnOption(idx int) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	opt := &m.colOptionsList[idx]
-	if opt.id == colOptionBorders {
+	switch opt.id {
+	case colOptionBorders:
 		opt.enabled = !opt.enabled
 		m.colBordersOn = opt.enabled
 		m.colOptionsDirty = true
 		m.queueColGen++
-		m.taskColGen++
-	} else if opt.id == colOptionMouse {
+	case colOptionMouse:
 		opt.enabled = !opt.enabled
 		m.mouseEnabled = opt.enabled
 		m.colOptionsDirty = true
 		return m, nil
-	} else if opt.id == colOptionTasksWorkflow {
-		opt.enabled = !opt.enabled
-		m.tasksEnabled = opt.enabled
-		m.colOptionsDirty = true
-	} else if m.colOptionsReturnView == viewTasks {
-		// Tasks view: no visibility toggle (all columns always shown)
-		return m, nil
-	} else {
+	default:
 		opt.enabled = !opt.enabled
 		if opt.enabled {
 			delete(m.hiddenColumns, opt.id)
@@ -402,8 +345,8 @@ func (m model) handleColumnOptionsMouseClick(y int) (tea.Model, tea.Cmd) {
 	return m.toggleColumnOption(m.colOptionsIdx)
 }
 
-// syncColumnOrderFromOptions updates m.columnOrder or m.taskColumnOrder
-// from the current colOptionsList (excluding the borders toggle).
+// syncColumnOrderFromOptions updates m.columnOrder from the
+// current colOptionsList (excluding the borders toggle).
 func (m *model) syncColumnOrderFromOptions() {
 	order := make([]int, 0, len(m.colOptionsList))
 	for _, opt := range m.colOptionsList {
@@ -411,11 +354,7 @@ func (m *model) syncColumnOrderFromOptions() {
 			order = append(order, opt.id)
 		}
 	}
-	if m.colOptionsReturnView == viewTasks {
-		m.taskColumnOrder = order
-	} else {
-		m.columnOrder = order
-	}
+	m.columnOrder = order
 }
 
 func (m model) handleHideClosedKey() (tea.Model, tea.Cmd) {

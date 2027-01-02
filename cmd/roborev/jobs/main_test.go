@@ -19,8 +19,8 @@ import (
 
 func TestShowJobFlagRequiresArgument(t *testing.T) {
 	// Setup mock daemon that responds to /api/status with version info
-	md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{
-		OnStatus: func(w http.ResponseWriter, r *http.Request, state *clitest.MockRefineState) bool {
+	md := clitest.NewMockDaemon(t, clitest.MockDaemonHooks{
+		OnStatus: func(w http.ResponseWriter, r *http.Request, state *clitest.MockDaemonState) bool {
 			json.NewEncoder(w).Encode(map[string]string{"version": version.Version})
 			return true
 		},

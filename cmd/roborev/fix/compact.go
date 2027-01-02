@@ -53,19 +53,19 @@ Discovers all completed review jobs still open, including earlier compact
 reviews, and asks an agent to check each of their findings against their
 branch's code. Every original finding gets one outcome: valid, fixed, false
 positive, duplicate of another finding, or unresolved. Each compact review
-keeps every valid and unresolved finding, so 'roborev fix' can still act on
+keeps every valid and unresolved finding, so the roborev-fix skill can act on
 them, and its summary lists each outcome with its reason. The review's
 check record keeps the complete text of every original finding. The findings
-that 'roborev fix' reads are only the kept ones, but fix also reads the whole
+that the skill reads are only the kept ones, but it also reads the whole
 summary, including reasons and the agent's commentary, which roborev does not
 filter and which can repeat dismissed text.
 
 A default run creates one compact job on the current branch, or on the branch
 named by --branch. --all-branches creates one per source branch plus one for
 reviews with no branch, and a detached HEAD creates a single branchless job. A
-branchless compact belongs to the whole repository, so 'roborev fix' finds it
-from any branch or detached HEAD. --limit counts reviews with usable findings
-across all of these jobs.
+branchless compact belongs to the whole repository, so the skill finds it
+from any branch or detached HEAD. A skill installed with --mcp needs its job ID.
+--limit counts reviews with usable findings across all of these jobs.
 
 Each branch's findings are checked against that branch's code. If you run compact
 in a checkout of that branch, it uses the code there, including uncommitted
@@ -224,9 +224,8 @@ func fetchJobBatch(ctx context.Context, ids []int64) (map[int64]storage.JobWithR
 // enqueueConsolidation creates and enqueues a consolidation job.
 // Returns the job ID for tracking.
 func enqueueConsolidation(ctx context.Context, cmd *cobra.Command, repoRoot string, manifest review.CompactManifest, branchFilter string, opts compactOptions) (int64, error) {
-	// Resolve agent/model/reasoning using "fix" workflow so compact
-	// uses the same config as `roborev fix`.  Pass the resolved values
-	// to the daemon so it doesn't re-resolve under the "review" workflow.
+	// Resolve agent/model/reasoning using the "fix" workflow settings.
+	// Pass the resolved values to the daemon so it doesn't re-resolve under the "review" workflow.
 	cfg, err := cli.LoadConfig()
 	if err != nil {
 		return 0, fmt.Errorf("load config: %w", err)
@@ -284,7 +283,7 @@ func enqueueConsolidation(ctx context.Context, cmd *cobra.Command, repoRoot stri
 }
 
 // waitForConsolidation waits for a consolidation job to complete.
-func waitForConsolidation(ctx context.Context, cmd *cobra.Command, jobID int64, opts compactOptions) error {
+func waitForConsolidation(ctx context.Context, cmd *cobra.Command, jobID int64, opts compactOptions) (*storage.Review, error) {
 	timeout := opts.timeout
 	if timeout <= 0 {
 		timeout = 10 * time.Minute
@@ -304,16 +303,16 @@ func waitForConsolidation(ctx context.Context, cmd *cobra.Command, jobID int64, 
 			if output != nil {
 				fmt.Fprintln(output)
 			}
-			return fmt.Errorf("stopped waiting at the --timeout limit; the job was not canceled. To wait for its result, run: %s job wait --job %d", session.FollowupCommand(ep), jobID)
+			return nil, fmt.Errorf("stopped waiting at the --timeout limit; the job was not canceled. To wait for its result, run: %s job wait --job %d", session.FollowupCommand(ep), jobID)
 		}
-		return fmt.Errorf("verification failed: %w", err)
+		return nil, fmt.Errorf("verification failed: %w", err)
 	}
 
 	if output != nil && review.Output != "" && review.Job != nil && review.Job.IsReadableReview() {
 		session.ReportActionOutput(output, telemetry.EventReviewViewed)
 	}
 
-	return nil
+	return review, nil
 }
 
 // runCompact verifies and consolidates open review findings.
@@ -523,13 +522,18 @@ func waitForCompactJobs(ctx context.Context, cmd *cobra.Command, ids []int64, op
 	}
 	var errs []error
 	for _, id := range ids {
-		if err := waitForConsolidation(ctx, cmd, id, opts); err != nil {
+		review, err := waitForConsolidation(ctx, cmd, id, opts)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("job %d: %w", id, err))
 			continue
 		}
 		if !opts.quiet {
 			cmd.Printf("\nConsolidated review created: job %d\n", id)
-			cmd.Printf("Fix with: roborev fix %d\n", id)
+			where := ""
+			if review.Job != nil && review.Job.Branch != "" {
+				where = ", in a checkout of " + cli.SanitizeLine(review.Job.Branch)
+			}
+			cmd.Printf("Fix with: the roborev-fix skill on job %d in your coding agent%s\n", id, where)
 		}
 	}
 	return errors.Join(errs...)

@@ -433,64 +433,17 @@ func TestTUIJobsErrMsgClearsLoadingJobs(t *testing.T) {
 
 func TestTUITickInFlightGuards(t *testing.T) {
 	t.Parallel()
-	tests := []struct {
-		name           string
-		loadingStatus  bool
-		loadingFixJobs bool
-		tasksEnabled   bool
-		view           viewKind
-		wantStatus     bool // loadingStatus after tick
-		wantFixJobs    bool // loadingFixJobs after tick
-	}{
-		{
-			name:          "skips status fetch when already loading",
-			loadingStatus: true,
-			tasksEnabled:  false,
-			wantStatus:    true, // stays true, no new fetch dispatched
-			wantFixJobs:   false,
-		},
-		{
-			name:          "dispatches status fetch when idle",
-			loadingStatus: false,
-			tasksEnabled:  false,
-			wantStatus:    true, // set to true by dispatch
-			wantFixJobs:   false,
-		},
-		{
-			name:           "skips fix-jobs fetch when already loading",
-			loadingFixJobs: true,
-			tasksEnabled:   true,
-			view:           viewTasks,
-			wantStatus:     true,
-			wantFixJobs:    true, // stays true, no new fetch dispatched
-		},
-		{
-			name:           "dispatches fix-jobs fetch when idle on tasks view",
-			loadingFixJobs: false,
-			tasksEnabled:   true,
-			view:           viewTasks,
-			wantStatus:     true,
-			wantFixJobs:    true, // set to true by dispatch
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert := assert.New(t)
+	for _, loading := range []bool{true, false} {
+		t.Run(fmt.Sprintf("loading=%t", loading), func(t *testing.T) {
 			m := newModel(testEndpoint, withExternalIODisabled())
 			m.loadingJobs = false
 			m.loadingMore = false
-			m.loadingStatus = tt.loadingStatus
-			m.loadingFixJobs = tt.loadingFixJobs
-			m.tasksEnabled = tt.tasksEnabled
-			if tt.view != 0 {
-				m.currentView = tt.view
-			}
+			m.loadingStatus = loading
 
 			m2, cmd := updateModel(t, m, tickMsg(time.Now()))
 
-			assert.NotNil(cmd, "tick should always return commands")
-			assert.Equal(tt.wantStatus, m2.loadingStatus)
-			assert.Equal(tt.wantFixJobs, m2.loadingFixJobs)
+			assert.NotNil(t, cmd, "tick should always return commands")
+			assert.True(t, m2.loadingStatus)
 		})
 	}
 }
@@ -508,39 +461,6 @@ func TestTUIStatusResponseClearsLoadingFlag(t *testing.T) {
 	m.loadingStatus = true
 	m3, _ := updateModel(t, m, statusErrMsg{err: fmt.Errorf("connection refused")})
 	assert.False(m3.loadingStatus, "statusErrMsg should clear loadingStatus")
-}
-
-func TestTUIFixJobsStaleFlagTriggersFollowUp(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	m := newModel(testEndpoint, withExternalIODisabled())
-
-	// Simulate: a fetch is in flight and a mutation marks data as stale.
-	m.loadingFixJobs = true
-	m.fixJobsStale = true
-
-	// When the in-flight fetch returns, it should dispatch a follow-up.
-	m2, cmd := updateModel(t, m, fixJobsMsg{jobs: []storage.ReviewJob{makeJob(1)}})
-	assert.True(m2.loadingFixJobs, "should re-dispatch fetch when stale")
-	assert.False(m2.fixJobsStale, "stale flag should be cleared")
-	assert.NotNil(cmd, "should return a follow-up fetch command")
-
-	// Without the stale flag, no follow-up.
-	m3, cmd := updateModel(t, m2, fixJobsMsg{jobs: []storage.ReviewJob{makeJob(1)}})
-	assert.False(m3.loadingFixJobs, "should not re-dispatch without stale flag")
-	assert.Nil(cmd, "should return no command without stale flag")
-
-	// Error path should also honor the stale flag.
-	m.loadingFixJobs = true
-	m.fixJobsStale = true
-	m4, cmd := updateModel(t, m, fixJobsMsg{err: fmt.Errorf("connection refused")})
-	assert.True(m4.loadingFixJobs, "should re-dispatch on error when stale")
-	assert.False(m4.fixJobsStale, "stale flag should be cleared on error path")
-	assert.NotNil(cmd, "should return follow-up command on error path")
-
-	// Without the stale flag, the error path just clears the loading flag.
-	m5, _ := updateModel(t, m4, fixJobsMsg{err: fmt.Errorf("connection refused")})
-	assert.False(m5.loadingFixJobs, "fixJobsMsg with error should clear loadingFixJobs")
 }
 
 func TestTUIStatusStaleFlagTriggersFollowUp(t *testing.T) {
@@ -1014,84 +934,6 @@ func TestTUIStatusDisplaysCorrectly(t *testing.T) {
 	}
 }
 
-func TestHandleFixKeyRejectsFixJob(t *testing.T) {
-	t.Parallel()
-	m := newModel(testEndpoint, withExternalIODisabled())
-	m.currentView = viewQueue
-	m.tasksEnabled = true
-	m.jobs = []storage.ReviewJob{
-		{
-			ID:      10,
-			Status:  storage.JobStatusDone,
-			JobType: storage.JobTypeFix,
-		},
-	}
-	m.selectedIdx, m.selectedJobID = 0, 10
-
-	result, cmd := m.Update(keyPressMsg('F'))
-	updated := result.(model)
-
-	assert.Nil(t, cmd)
-	assert.Equal(t, "Cannot fix a fix job", updated.flashMessage)
-	assert.Equal(t, viewQueue, updated.currentView)
-}
-
-func TestTUIFixTriggerResultMsg(t *testing.T) {
-	t.Parallel()
-	t.Run("warning shows flash and triggers refresh", func(t *testing.T) {
-		m := newModel(testEndpoint, withExternalIODisabled())
-		m.currentView = viewTasks
-		m.width = 80
-		m.height = 24
-
-		msg := fixTriggerResultMsg{
-			job:     &storage.ReviewJob{ID: 42},
-			warning: "rebase job #42 enqueued but failed to mark #10 as rebased: server error",
-		}
-
-		result, cmd := m.Update(msg)
-		updated := result.(model)
-
-		assert.Contains(t, updated.flashMessage, "failed to mark")
-		assert.Equal(t, viewTasks, updated.flashView)
-		assert.NotNil(t, cmd)
-	})
-
-	t.Run("success shows enqueued flash and triggers refresh", func(t *testing.T) {
-		m := newModel(testEndpoint, withExternalIODisabled())
-		m.currentView = viewTasks
-		m.width = 80
-		m.height = 24
-
-		msg := fixTriggerResultMsg{
-			job: &storage.ReviewJob{ID: 99},
-		}
-
-		result, cmd := m.Update(msg)
-		updated := result.(model)
-
-		assert.Contains(t, updated.flashMessage, "#99 enqueued")
-		assert.NotNil(t, cmd)
-	})
-
-	t.Run("error shows failure flash with no refresh", func(t *testing.T) {
-		m := newModel(testEndpoint, withExternalIODisabled())
-		m.currentView = viewTasks
-		m.width = 80
-		m.height = 24
-
-		msg := fixTriggerResultMsg{
-			err: fmt.Errorf("connection refused"),
-		}
-
-		result, cmd := m.Update(msg)
-		updated := result.(model)
-
-		assert.Contains(t, updated.flashMessage, "Fix failed")
-		assert.Nil(t, cmd)
-	})
-}
-
 // openColumnOption opens the column options view and moves the cursor to
 // the option with the given id.
 func openColumnOption(t *testing.T, m model, id int) model {
@@ -1102,30 +944,6 @@ func openColumnOption(t *testing.T, m model, id int) model {
 	require.GreaterOrEqual(t, idx, 0)
 	m.colOptionsIdx = idx
 	return m
-}
-
-func TestTUIColumnOptionsCanEnableTasksWorkflow(t *testing.T) { //nolint:paralleltest // os.Setenv of ROBOREV_DATA_DIR through setupTuiTestEnv
-	setupTuiTestEnv(t)
-
-	m := newModel(testEndpoint, withExternalIODisabled())
-	m.currentView = viewQueue
-
-	updated := openColumnOption(t, m, colOptionTasksWorkflow)
-
-	result, _ := updated.Update(keySpecialMsg(tea.KeyEnter))
-	toggled := result.(model)
-	require.True(t, toggled.tasksEnabled, "expected tasks workflow to be enabled after toggle")
-
-	result, cmd := toggled.Update(keySpecialMsg(tea.KeyEsc))
-	closed := result.(model)
-	require.Equal(t, viewQueue, closed.currentView)
-	require.NotNil(t, cmd)
-	errMsg, failed := cmd().(configSaveErrMsg)
-	require.False(t, failed, "save config failed: %v", errMsg.err)
-
-	cfg, err := config.LoadGlobal()
-	require.NoError(t, err, "LoadGlobal failed")
-	require.True(t, cfg.Advanced.TasksEnabled, "expected advanced.tasks_enabled to persist as true")
 }
 
 func TestTUIColumnOptionsCanDisableMouse(t *testing.T) { //nolint:paralleltest // os.Setenv of ROBOREV_DATA_DIR through setupTuiTestEnv
@@ -1812,26 +1630,4 @@ func TestSSEPendingRefreshStateMachine(t *testing.T) {
 		m, _ = updateModel(t, m, sseEventMsg{})
 		assert.False(m.ssePendingRefresh, "should not set flag when not loading")
 	})
-}
-
-func TestIncompletePanelFixKey(t *testing.T) {
-	t.Parallel()
-	for _, gitRef := range []string{"HEAD", "dirty"} {
-		m := newModel(testEndpoint, withExternalIODisabled())
-		m.tasksEnabled = true
-		job := storage.ReviewJob{ID: 42, Status: storage.JobStatusDone, JobType: storage.JobTypeSynthesis, Verdict: new("F"), FindingCounts: &storage.FindingCounts{}, GitRef: gitRef}
-		m.jobs = []storage.ReviewJob{job}
-		m.selectedIdx, m.selectedJobID = 0, 42
-		m.currentView = viewQueue
-		job.FindingCounts = nil
-		m.currentReview = &storage.Review{Job: &job, VerdictBool: new(0), StructuredOutput: storage.StructuredOutput{"schema_version": 4, "summary": "Incomplete", "verdict": "fail", "findings": []any{}}}
-		for range 2 {
-			result, cmd := m.Update(keyPressMsg('F'))
-			updated := result.(model)
-			assert.Nil(t, cmd)
-			assert.Contains(t, updated.flashMessage, "Rerun this panel")
-			assert.False(t, updated.reviewFixPanelOpen)
-			m.currentView = viewReview
-		}
-	}
 }

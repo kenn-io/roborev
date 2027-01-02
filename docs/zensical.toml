@@ -36,11 +36,9 @@ nav = [
     {"Responding to Reviews" = "guides/responding-to-reviews.md"},
     {"Agent Skills" = "guides/agent-skills.md"},
     {"Code Analysis & Refactoring" = "guides/assisted-refactoring.md"},
-    {"Auto-Fix with Refine" = "guides/auto-fixing.md"},
     {"Repository Management" = "guides/repository-management.md"},
   ]},
   {"Advanced Features" = [
-    {"Background Tasks" = "advanced/background-tasks.md"},
     {"Subagent Review Panels" = "advanced/subagent-review-panels.md"},
     {"Custom Review Types" = "advanced/custom-review-types.md"},
     {"Custom Tasks & Agentic Mode" = "advanced/custom-tasks.md"},

@@ -13,8 +13,7 @@ iteration limit is reached.
 Unlike `/roborev-fix` (single-pass fix without re-review), refine closes the
 loop by re-reviewing after each fix to verify the findings are resolved.
 
-This skill should perform the refine workflow inside the current coding agent
-CLI. Do not simply shell out to `roborev refine`.
+Perform the refine workflow inside the current coding agent session.
 
 ## Usage
 
@@ -33,9 +32,6 @@ behavior and must not run roborev.
 - `--branch <name>`: validate that the current branch matches before refining
 - `--max-iterations <n>`: maximum fix-review cycles (default: 10)
 - `--stop-on-stall`: stop at either stall advisory, leaving the new review open
-
-This skill intentionally focuses on the current branch flow. It does not expose
-`roborev refine --all-branches` or `roborev refine --list`.
 
 ## Sandbox access
 
@@ -70,10 +66,11 @@ If `--branch` is provided, verify the current branch matches before doing any
 work. If it does not, stop and tell the user.
 
 If `--since` is provided, use the since-scoped review snippets below; they store the raw value safely, verify it resolves to a valid commit and is an ancestor of `HEAD`, then run the review in the same shell invocation.
+Keep the full SHA printed as `Refine start` and use it for every later review. A
+value such as `HEAD~3` names a different commit after each fix commit.
 
 If `--since` is not provided, ensure you are not refining the default branch.
-This matches `roborev refine`, which refuses to run on the default branch
-without `--since`.
+On the default branch, stop and ask the user for `--since`.
 
 Parse `--max-iterations` if provided (default: 10). This is the maximum number
 of fix-review cycles, not the total number of reviews.
@@ -88,7 +85,8 @@ read -r since <<'ROBOREV_REF'
 ROBOREV_REF
 resolved_since=$(git rev-parse --verify --end-of-options "$since^{commit}") || exit 1
 git merge-base --is-ancestor "$resolved_since" HEAD || exit 1
-roborev review --from-skill --since "$since" --wait
+echo "Refine start: $resolved_since"
+roborev review --from-skill --since "$resolved_since" --wait
 ```
 
 or, if `--since` was not provided:
@@ -97,8 +95,7 @@ or, if `--since` was not provided:
 roborev review --from-skill --branch --wait
 ```
 
-`--since` is the closest manual equivalent to `roborev refine --since`.
-`--branch` reviews the current branch relative to its merge-base.
+`--since` reviews the commits after the one given. `--branch` reviews the current branch relative to its merge-base.
 
 **Note:** `--wait` exits with code 1 when the verdict is Fail. This is
 expected. Always capture the command output regardless of exit code and inspect
@@ -201,16 +198,16 @@ commit-scoped hook reviews. Branch-mode hook reviews (stored under range refs)
 are not discoverable this way — they will be superseded by the explicit review
 below.
 
-Now run the explicit full-scope review. If refining with `--since`:
+Now run the explicit full-scope review. If refining with `--since`, use the
+`Refine start` SHA from step 2, not the value the user gave:
 
 ```bash
-read -r since <<'ROBOREV_REF'
-<commit>
-ROBOREV_REF
-resolved_since=$(git rev-parse --verify --end-of-options "$since^{commit}") || exit 1
-git merge-base --is-ancestor "$resolved_since" HEAD || exit 1
-roborev review --from-skill --since "$since" --wait
+git merge-base --is-ancestor <refine_start_sha> HEAD || exit 1
+roborev review --from-skill --since <refine_start_sha> --wait
 ```
+
+If the ancestor check fails, the branch was rebased or reset. Stop and ask the
+user for a new `--since`.
 
 If refining without `--since`:
 
@@ -305,10 +302,10 @@ User: `/roborev-refine --since abc123 --max-iterations 3`
 
 Agent:
 1. Validates `abc123` resolves and is an ancestor of `HEAD`
-2. Runs `roborev review --from-skill --since abc123 --wait`
+2. Runs `roborev review --from-skill --since <refine_start_sha> --wait` with the full SHA of `abc123`
 3. Review returns verdict Fail
 4. Fixes findings, tests, commits, comments, closes
-5. Checks for hook review via `roborev job wait --from-skill` — if a commit-scoped hook review is found, remembers it to close after the next explicit `roborev review --from-skill --since abc123 --wait`
+5. Checks for hook review via `roborev job wait --from-skill` — if a commit-scoped hook review is found, remembers it to close after the next explicit `roborev review --from-skill --since <refine_start_sha> --wait`
 6. Continues until the full requested range passes or 3 iterations are exhausted
 
 ## See also

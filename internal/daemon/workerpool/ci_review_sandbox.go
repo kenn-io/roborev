@@ -28,7 +28,7 @@ type ciReviewSandbox struct {
 // sandboxesCIReview reports whether the job's agent must run in the sandbox.
 // Fix jobs edit code for the user, so the CI review setting does not cover them.
 func sandboxesCIReview(job *storage.ReviewJob, cfg *config.Config, ciPanel bool) bool {
-	return cfg != nil && cfg.CI.SandboxReviews && !job.IsFixJob() && (ciPanel || job.IsCIReview())
+	return cfg != nil && cfg.CI.SandboxReviews && (ciPanel || job.IsCIReview())
 }
 
 // newCIReviewSandbox clones the exact checkout, because a linked worktree

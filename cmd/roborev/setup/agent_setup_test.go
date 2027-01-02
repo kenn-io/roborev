@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BurntSushi/toml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	kitagenthook "go.kenn.io/kit/agenthook"
@@ -140,6 +141,14 @@ func TestAgentSetupMCPReruns(t *testing.T) {
 	path := filepath.Join(home, "config.toml")
 	hooks := clitest.ReadFile(t, filepath.Join(home, "hooks.json"))
 	config := clitest.ReadFile(t, path)
+	var doc struct {
+		Servers map[string]struct {
+			EnvVars []string `toml:"env_vars"`
+		} `toml:"mcp_servers"`
+	}
+	require.NoError(t, toml.Unmarshal([]byte(config), &doc))
+	entry := doc.Servers["roborev"]
+	assert.ElementsMatch(t, []string{"ROBOREV_AUTH_KEY", "ROBOREV_AUTH_KEY_FILE"}, entry.EnvVars)
 	out, err = runSetup("--agent", "codex", "--check")
 	require.NoError(t, err, out)
 	assert.Equal(t, hooks, clitest.ReadFile(t, filepath.Join(home, "hooks.json")))

@@ -180,6 +180,8 @@ func SetJobStatus(t *testing.T, db *storage.DB, jobID int64, status storage.JobS
 		storage.JobStatusFailed:   `UPDATE review_jobs SET status = 'failed', started_at = datetime('now'), finished_at = datetime('now'), error = 'test error' WHERE id = ?`,
 		storage.JobStatusCanceled: `UPDATE review_jobs SET status = 'canceled', started_at = datetime('now'), finished_at = datetime('now') WHERE id = ?`,
 		storage.JobStatusSkipped:  `UPDATE review_jobs SET status = 'skipped', finished_at = datetime('now') WHERE id = ?`,
+		storage.JobStatusApplied:  `UPDATE review_jobs SET status = 'applied', finished_at = datetime('now') WHERE id = ?`,
+		storage.JobStatusRebased:  `UPDATE review_jobs SET status = 'rebased', finished_at = datetime('now') WHERE id = ?`,
 	}[status]
 	require.True(t, ok, "Unknown job status: %s", status)
 	res, err := db.ExecContext(t.Context(), query, jobID)
@@ -189,4 +191,14 @@ func SetJobStatus(t *testing.T, db *storage.DB, jobID int64, status storage.JobS
 	require.NoError(t, err, "Failed to get rows affected: %v")
 
 	assert.EqualValues(t, 1, rows)
+}
+
+// CompleteOldFixJob gives a job the finished state that older releases saved
+// for a background fix.
+func CompleteOldFixJob(t *testing.T, db *storage.DB, jobID int64, output string) {
+	t.Helper()
+	SetJobStatus(t, db, jobID, storage.JobStatusDone)
+	_, err := db.ExecContext(t.Context(),
+		`INSERT INTO reviews (job_id, agent, output, uuid) VALUES (?, 'test', ?, ?)`, jobID, output, uuid.New())
+	require.NoError(t, err)
 }

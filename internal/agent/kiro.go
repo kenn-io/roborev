@@ -72,7 +72,7 @@ func stripKiroReview(raw string) (string, bool) {
 var kiroDriver = &cliDriver{
 	name:           "kiro",
 	defaultCommand: "kiro-cli",
-	commandLine: func(a *cliAgent, agentic, _ bool) string {
+	commandLine: func(a *cliAgent, agentic bool) string {
 		return a.Command + " " + strings.Join(kiroBuildArgs(a, agentic), " ") + " -- <prompt>"
 	},
 	review: kiroReview,

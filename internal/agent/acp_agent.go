@@ -10,6 +10,7 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"go.kenn.io/kit/agentcli"
 
 	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/config"
@@ -116,16 +117,6 @@ func (a *ACPAgent) CommandLine() string {
 	return a.Command + " " + strings.Join(a.Args, " ")
 }
 
-// PlanningCommandLine describes the ACP mode negotiated for a read-only plan.
-func (a *ACPAgent) PlanningCommandLine() string {
-	planningAgent := a.withPlanningMode()
-	commandLine := planningAgent.CommandLine()
-	if planningAgent.Mode == "" {
-		return commandLine + " (ACP mode negotiation disabled)"
-	}
-	return fmt.Sprintf("%s (ACP mode: %s)", commandLine, planningAgent.Mode)
-}
-
 func (a *ACPAgent) WithReasoning(level ReasoningLevel) Agent {
 	return &ACPAgent{
 		agentName:       a.agentName,
@@ -229,7 +220,7 @@ func (a *ACPAgent) reviewPrompt(commitSHA, repoPath, prompt string, info *acp.Im
 	if info != nil && info.Name == "Antigravity ACP Server" && !a.mutatingOperationsAllowed() {
 		notice = "\n\n" + readOnlyReviewNotice
 	}
-	return fmt.Sprintf("Review the code changes in commit %s.\n\nRepository: %s%s\n\nPrompt: %s", commitSHA, repoPath, notice, prompt)
+	return fmt.Sprintf("Review the code changes in commit %s.\n\nRepository: %s%s\n\nPrompt: %s", commitSHA, repoPath, notice, agentcli.EscapeClaudeMentions(prompt))
 }
 
 func (a *ACPAgent) withPlanningMode() *ACPAgent {

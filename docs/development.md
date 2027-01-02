@@ -195,7 +195,7 @@ Core tables: `repos`, `commits`, `review_jobs`, `reviews`, `responses`,
 mirror tables).
 
 Job states: `queued` -> `running` -> `done` | `failed` | `canceled` | `applied`
-| `rebased`.
+| `rebased` | `skipped`.
 
 ### Migrations
 
@@ -223,9 +223,9 @@ Hook dispatch lives in `internal/daemon/hookrun/hooks.go` (see
     for local reviews and the PR base (target) branch for CI reviews—never the
     fork-controlled head ref, so a fork author cannot trigger hooks scoped to
     `main`. CI jobs store the base branch in `ci_base_branch` and leave `branch`
-    empty so branch-scoped local flows (fix/refine discovery, fix-ref selection,
-    session reuse) never treat a CI review as local work on the base branch;
-    event construction merges the two via `ReviewJob.HookBranch()`.
+    empty so branch-scoped local flows (fix discovery, session reuse) never
+    treat a CI review as local work on the base branch; event construction
+    merges the two via `ReviewJob.HookBranch()`.
 
 ## Bundled Skills
 
@@ -236,10 +236,8 @@ Embedded agent skills live under `internal/skills/`.
     binary evidence, etc.), update `roborev-setup-review`. The skill carries its
     own list of supported capabilities and does not read documentation at
     runtime.
-- **CLI parity**: When modifying a CLI command with a skill counterpart (`fix`,
-    `refine`, `review`, `respond`, `snooze`), keep flags, default values (such
-    as `--max-iterations`), and review/fix/commit/re-review loop semantics in
-    sync.
+- **CLI parity**: When modifying a CLI command with a skill counterpart
+    (`review`, `respond`, `snooze`), keep flags and default values in sync.
 - **Source of truth and generation**: `internal/skills/derive.go` derives the
     Droid and Grok skills in memory, and writes the derived `claude/` skills
     (`roborev-fix`, `roborev-kata-swarm`, `roborev-refine`, `roborev-respond`,
@@ -248,7 +246,9 @@ Embedded agent skills live under `internal/skills/`.
     (and both `codex/` and `claude/` for hand-maintained `roborev-review*`,
     `roborev-design-review*`, and `roborev-lookahead-review*` skills), then run
     `go generate ./internal/skills/` to regenerate the checked-in `claude/`
-    variants.
+    variants. It also adds the new files to `shipped_files.sha256`, which lets
+    an update tell an older skill from one that somebody edited. Never remove
+    lines from it.
 
 ## Conventions
 

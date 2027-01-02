@@ -21,7 +21,7 @@ func TestNewMockDaemonReplacesEndpointFromEarlierServerFlag(t *testing.T) {
 	require.NoError(t, root.Execute())
 	require.NotNil(t, lifecycle.ParsedServerEndpoint)
 
-	md := clitest.NewMockDaemon(t, clitest.MockRefineHooks{})
+	md := clitest.NewMockDaemon(t, clitest.MockDaemonHooks{})
 
 	assert.Equal(t, md.Server.URL, lifecycle.GetDaemonEndpoint().BaseURL())
 }

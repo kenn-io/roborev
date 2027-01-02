@@ -42,7 +42,7 @@ func TestJobMetadataOutputSize(t *testing.T) {
 		{"status", service.StatusCmd, []string{"--json"}, 10, 25000},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			clitest.NewMockDaemon(t, clitest.MockRefineHooks{OnGetJobs: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockRefineState) bool {
+			clitest.NewMockDaemon(t, clitest.MockDaemonHooks{OnGetJobs: func(w http.ResponseWriter, r *http.Request, _ *clitest.MockDaemonState) bool {
 				assert.Equal(t, "true", r.URL.Query().Get("omit_prompt"))
 				server.Handler().ServeHTTP(w, r)
 				return true
