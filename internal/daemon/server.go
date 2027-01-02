@@ -2676,7 +2676,7 @@ func (s *Server) missingCheckout(repoID int64) (bool, error) {
 func validateRerunTarget(ctx context.Context, job *storage.ReviewJob) error {
 	ref := strings.TrimSpace(job.GitRef)
 	if ref == "" || ref == "dirty" || job.IsDirtyJob() || job.UsesStoredPrompt() ||
-		job.Source == storage.JobSourceReviewPrompt || job.IsCIReview() {
+		job.IsCIReview() {
 		return nil
 	}
 	repoPath := job.RepoPath

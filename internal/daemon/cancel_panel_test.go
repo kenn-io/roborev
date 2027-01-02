@@ -155,7 +155,7 @@ func TestCancelSynthesisBroadcastsEveryCanceledJob(t *testing.T) {
 			assert.Contains(t, wantIDs, event.JobID)
 			assert.NotEmpty(t, event.Repo)
 			assert.NotEmpty(t, event.RepoName)
-			assert.Equal(t, "deadbeef", event.SHA)
+			assert.Equal(t, synth.GitRef, event.SHA)
 			delete(wantIDs, event.JobID)
 		case <-time.After(time.Second):
 			require.FailNow(t, "timed out waiting for review.canceled events")

@@ -1525,12 +1525,22 @@ func TestRerunRejectsMissingCommitOrRangeAndPreservesReview(t *testing.T) {
 		name    string
 		gitRef  string
 		jobType string
+		source  string
+		prompt  string
 		wantErr string
 	}{
 		{
 			name:    "missing single commit",
 			gitRef:  missingSHA,
 			jobType: storage.JobTypeReview,
+			wantErr: "is not in this repository",
+		},
+		{
+			name:    "missing supplied-prompt commit",
+			gitRef:  missingSHA,
+			jobType: storage.JobTypeReview,
+			source:  storage.JobSourceReviewPrompt,
+			prompt:  "supplied review prompt",
 			wantErr: "is not in this repository",
 		},
 		{
@@ -1547,7 +1557,12 @@ func TestRerunRejectsMissingCommitOrRangeAndPreservesReview(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			job := completeJob(t, storage.EnqueueOpts{GitRef: tc.gitRef, JobType: tc.jobType})
+			job := completeJob(t, storage.EnqueueOpts{
+				GitRef:  tc.gitRef,
+				JobType: tc.jobType,
+				Source:  tc.source,
+				Prompt:  tc.prompt,
+			})
 
 			w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID}))
 			testutil.AssertStatusCode(t, w, http.StatusBadRequest)
