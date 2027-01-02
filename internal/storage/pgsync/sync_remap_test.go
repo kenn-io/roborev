@@ -397,11 +397,8 @@ func TestUpdateJobBranchMarksOwnedJobForSync(t *testing.T) {
 			require.NoError(t, UpsertPulledJob(h.db, fixPull, h.repo.ID, nil))
 			var fixID int64
 			require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT id FROM review_jobs WHERE uuid = ?`, fixUUID).Scan(&fixID))
-			if localState == storage.JobStatusApplied {
-				require.NoError(t, h.db.MarkJobApplied(fixID))
-			} else {
-				require.NoError(t, h.db.MarkJobRebased(fixID))
-			}
+			_, err := h.db.ExecContext(t.Context(), `UPDATE review_jobs SET status = ? WHERE id = ?`, string(localState), fixID)
+			require.NoError(t, err)
 
 			// Branch backfill arrives both in a later second and with status=done.
 			fixPull.Branch = "feat/fix-branch"
