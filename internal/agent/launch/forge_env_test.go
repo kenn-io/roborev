@@ -340,6 +340,39 @@ func TestConfigureCapabilityProbeStripsForgeCredentials(t *testing.T) {
 		"provider credentials must survive so the probe still runs")
 }
 
+func TestDaemonSecretEnvKeysAreStrippedFromSubprocessAndProbes(t *testing.T) {
+	t.Setenv("ROBOREV_PG_PASS", "pg-secret")
+	t.Setenv("VOYAGE_API_KEY", "embed-secret")
+	t.Setenv("AGENTSVIEW_SERVER_TOKEN", "av-secret")
+	t.Setenv("OPENAI_API_KEY", "provider-secret")
+
+	SetDaemonSecretEnvKeys([]string{"ROBOREV_PG_PASS", "VOYAGE_API_KEY"})
+	t.Cleanup(func() { SetDaemonSecretEnvKeys(nil) })
+
+	cmd := exec.CommandContext(t.Context(), "does-not-run")
+	ConfigureSubprocess(t.Context(), cmd)
+	assert.NotContains(t, envKeys(cmd.Env), "ROBOREV_PG_PASS")
+	assert.NotContains(t, envKeys(cmd.Env), "VOYAGE_API_KEY")
+	assert.NotContains(t, envKeys(cmd.Env), "AGENTSVIEW_SERVER_TOKEN")
+	assert.Contains(t, envKeys(cmd.Env), "OPENAI_API_KEY")
+
+	probe := exec.CommandContext(t.Context(), "does-not-run")
+	ConfigureCapabilityProbe(t.Context(), probe)
+	assert.NotContains(t, envKeys(probe.Env), "ROBOREV_PG_PASS")
+	assert.NotContains(t, envKeys(probe.Env), "VOYAGE_API_KEY")
+	assert.NotContains(t, envKeys(probe.Env), "AGENTSVIEW_SERVER_TOKEN")
+	assert.Contains(t, envKeys(probe.Env), "OPENAI_API_KEY")
+
+	acpEnv := StripUntrustedEnvLogged([]string{
+		"PATH=/usr/bin",
+		"ROBOREV_PG_PASS=pg-secret",
+		"VOYAGE_API_KEY=embed-secret",
+		"AGENTSVIEW_SERVER_TOKEN=av-secret",
+		"OPENAI_API_KEY=provider-secret",
+	}, "acp test")
+	assert.Equal(t, []string{"PATH=/usr/bin", "OPENAI_API_KEY=provider-secret"}, acpEnv)
+}
+
 // A runtime preload variable turns any child process into arbitrary code
 // execution: NODE_OPTIONS=--require=<file> runs that file inside every Node
 // CLI, and LD_PRELOAD/DYLD_INSERT_LIBRARIES do the same for native binaries.

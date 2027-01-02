@@ -2,7 +2,9 @@ package launch
 
 import (
 	"log"
+	"slices"
 	"strings"
+	"sync"
 )
 
 // Forge (GitHub/GitLab) API credentials must not reach agent subprocesses.
@@ -112,7 +114,36 @@ var preloadEnvKeys = []string{
 }
 
 // Daemon credentials are used by roborev and must not reach agents.
-var daemonAuthEnvKeys = []string{"ROBOREV_AUTH_KEY", "ROBOREV_AUTH_KEY_FILE"}
+var daemonAuthEnvKeys = []string{
+	"ROBOREV_AUTH_KEY",
+	"ROBOREV_AUTH_KEY_FILE",
+	"AGENTSVIEW_SERVER_TOKEN",
+}
+
+var daemonSecretEnvState struct {
+	mu   sync.RWMutex
+	keys []string
+}
+
+// SetDaemonSecretEnvKeys registers the environment variable names referenced
+// by daemon-only secret settings (for example sync.postgres_url or
+// ci.github_app_private_key) so every agent launch and capability probe strips
+// them. Callers update this on config load, daemon startup, and config reload.
+func SetDaemonSecretEnvKeys(keys []string) {
+	daemonSecretEnvState.mu.Lock()
+	daemonSecretEnvState.keys = slices.Clone(keys)
+	daemonSecretEnvState.mu.Unlock()
+}
+
+func allDaemonSecretEnvKeys() []string {
+	daemonSecretEnvState.mu.RLock()
+	registered := daemonSecretEnvState.keys
+	keys := make([]string, 0, len(daemonAuthEnvKeys)+len(registered))
+	keys = append(keys, daemonAuthEnvKeys...)
+	keys = append(keys, registered...)
+	daemonSecretEnvState.mu.RUnlock()
+	return keys
+}
 
 // StripUntrustedEnv returns a copy of env without the values roborev refuses
 // to hand a child process: forge and daemon credentials and runtime preload hooks.
@@ -122,7 +153,7 @@ func StripUntrustedEnv(env []string) []string {
 
 func stripUntrustedEnv(env []string, keepGitHub bool) []string {
 	env = FilterEnv(stripForgeCredentials(env, keepGitHub), preloadEnvKeys...)
-	return FilterEnv(env, daemonAuthEnvKeys...)
+	return FilterEnv(env, allDaemonSecretEnvKeys()...)
 }
 
 // ForgeCredentialEnvKeys returns the forge credential environment variable

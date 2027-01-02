@@ -8,8 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -149,76 +147,7 @@ func shellCommandLine(command string, args []string) string {
 //   - Leading "@" with non-URL suffix (e.g. "@foo") — would pass through to
 //     Claude as `--model @foo` and produce a confusing downstream error.
 func parseModel(spec string) (model, baseURL string, err error) {
-	if strings.HasPrefix(spec, "@http://") || strings.HasPrefix(spec, "@https://") {
-		return "", "", fmt.Errorf("model spec %q has proxy URL but no model; use '<model>@%s'", spec, spec[1:])
-	}
-	if strings.HasPrefix(spec, "http://") || strings.HasPrefix(spec, "https://") {
-		return "", "", fmt.Errorf("model spec %q is a bare proxy URL; use '<model>@%s'", spec, spec)
-	}
-	if strings.HasPrefix(spec, "@") {
-		return "", "", fmt.Errorf("model spec %q starts with '@'; model name must come before the '@<base_url>' suffix", spec)
-	}
-	for i := 1; i < len(spec); i++ {
-		if spec[i] != '@' {
-			continue
-		}
-		suffix := spec[i+1:]
-		if strings.HasPrefix(suffix, "http://") || strings.HasPrefix(suffix, "https://") {
-			if err := validateProxyURL(suffix); err != nil {
-				return "", "", err
-			}
-			model := spec[:i]
-			// Reject specs like "foo@httpx://bar@http://host" where the model
-			// component itself contains a URL-like substring — these indicate
-			// a malformed multi-URL spec that would otherwise silently pass
-			// a nonsensical --model argument to Claude.
-			if strings.Contains(model, "://") {
-				return "", "", fmt.Errorf("model spec %q has URL-like substring in model component %q; only one '@<base_url>' suffix is allowed", spec, model)
-			}
-			return model, suffix, nil
-		}
-	}
-	if strings.HasSuffix(spec, "@") {
-		return "", "", fmt.Errorf("model spec %q has trailing '@' — remove it or append a proxy URL as '<model>@http(s)://<host>'", spec)
-	}
-	return spec, "", nil
-}
-
-// validateProxyURL rejects proxy URLs that would leak credentials via the
-// child-process environment. The parsed URL must not contain userinfo; http://
-// is only permitted for loopback hosts so real credentials aren't forwarded
-// over plaintext to remote endpoints.
-func validateProxyURL(raw string) error {
-	u, err := url.ParseRequestURI(raw)
-	if err != nil {
-		return fmt.Errorf("invalid proxy URL %q: %w", raw, err)
-	}
-	if u.Host == "" {
-		return fmt.Errorf("proxy URL %q has no host", raw)
-	}
-	if u.User != nil {
-		return fmt.Errorf("proxy URL must not embed credentials; set ROBOREV_CLAUDE_PROXY_TOKEN instead")
-	}
-	// Reject fragments — they have no server-side meaning for HTTP requests
-	// and indicate operator error. Belt-and-suspenders: also scan the raw
-	// string in case ParseRequestURI's fragment handling changes.
-	if u.Fragment != "" || strings.Contains(raw, "#") {
-		return fmt.Errorf("proxy URL %q must not contain a fragment", raw)
-	}
-	if u.Scheme == "http" && !isLoopbackHost(u.Hostname()) {
-		return fmt.Errorf("proxy URL %q uses http:// with a non-loopback host; use https:// or a loopback address", raw)
-	}
-	return nil
-}
-
-func isLoopbackHost(host string) bool {
-	if host == "localhost" {
-		return true
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.IsLoopback()
-	}
-	return false
+	return config.ParseClaudeModelSpec(spec)
 }
 
 func (a *ClaudeAgent) buildArgs(agenticMode, includeEffort bool) []string {

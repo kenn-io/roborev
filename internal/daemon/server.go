@@ -33,6 +33,7 @@ import (
 	"go.kenn.io/kit/selfupdate"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/agenthook"
 	"go.kenn.io/roborev/internal/backfill"
 	"go.kenn.io/roborev/internal/config"
@@ -278,8 +279,13 @@ func newServerWithLogs(
 	s.hookRunner.OnKataPublish = s.publishJobFromHook
 	s.updateCoordinator = &updateDrainCoordinator{server: s, now: time.Now}
 	s.workerPool.CaptureSetupFinished = s.captureSetupFinishedTelemetry
-	configWatcher.OnReload(func(cfg *config.Config) {
-		s.workerPool.SetMaxWorkers(cfg.MaxWorkers)
+	// Sync credentials loaded at startup remain active in the sync worker until
+	// restart, so keep startup secret keys stripped even after a config reload.
+	startupSecretKeys := cfg.DaemonSecretEnvKeys()
+	launch.SetDaemonSecretEnvKeys(startupSecretKeys)
+	configWatcher.OnReload(func(reloaded *config.Config) {
+		s.workerPool.SetMaxWorkers(reloaded.MaxWorkers)
+		launch.SetDaemonSecretEnvKeys(slices.Concat(startupSecretKeys, reloaded.DaemonSecretEnvKeys()))
 	})
 	configWatcher.OnReload(s.warnAuthKeyNeedsRestart)
 	s.agentHookState, s.agentHookStateErr = agenthook.LoadState(
@@ -1329,9 +1335,11 @@ func resolveRerunOpts(
 		}, nil
 	}
 
-	backupAgent := resolution.BackupAgent
-	if strings.TrimSpace(job.BackupAgent) != "" {
-		backupAgent = job.BackupAgent
+	backupAgent, backupModel := effectiveRerunBackup(job, resolution, cfg)
+	if backupAgent != "" {
+		if err := config.ValidateModelSpec(backupAgent, backupModel); err != nil {
+			return storage.ReenqueueOpts{}, err
+		}
 	}
 	if err := validateRerunAgent(resolutionPath, job.Agent, backupAgent, cfg); err != nil {
 		return storage.ReenqueueOpts{}, err
@@ -1375,6 +1383,45 @@ func resolveAnalysisRerunModel(job *storage.ReviewJob, cfg *config.Config, path,
 		model = override
 	}
 	return model, nil
+}
+
+// effectiveRerunBackup mirrors workerpool.ResolveBackupAgent/ResolveBackupModel
+// so rerun validation only checks a backup agent and model that would actually
+// be used on failover.
+func effectiveRerunBackup(job *storage.ReviewJob, resolution agent.WorkflowConfig, cfg *config.Config) (string, string) {
+	if job.Source == storage.JobSourceRebuttal {
+		return "", ""
+	}
+	storedBackup := strings.TrimSpace(job.BackupAgent)
+	if (job.FrozenExperimentPlan != nil || events.HasSuppliedReviewSettings(job)) && storedBackup == "" {
+		return "", ""
+	}
+	if storedBackup != "" {
+		return storedBackup, job.BackupModel
+	}
+	if job.JobType == storage.JobTypeSynthesis {
+		return "", ""
+	}
+	backup := strings.TrimSpace(resolution.BackupAgent)
+	if backup == "" {
+		return "", ""
+	}
+	resolved, err := agent.GetAvailableExactWithConfigFromConfig(resolution.RepoConfig, backup, cfg)
+	if err != nil {
+		return "", ""
+	}
+	if job.IsGoalReviewJob() && goalreview.ValidateAgent(resolved) != nil {
+		return "", ""
+	}
+	hasFallbacks := len(workerpool.JobFallbacks(job).Fallbacks) > 0
+	if resolution.AgentMatches(resolved.Name(), job.Agent) && !hasFallbacks {
+		return "", ""
+	}
+	res := resolution
+	if hasFallbacks {
+		res.PreferredAgent = ""
+	}
+	return resolved.Name(), res.ModelForSelectedAgent(resolved.Name(), "")
 }
 
 func validateRerunAgent(repoPath string, agentName string, backupAgent string, cfg *config.Config) error {
@@ -2792,6 +2839,9 @@ func (s *Server) humaRerunJob(
 		input.Body.JobID, rerunOpts, requestID,
 	)
 	if err != nil {
+		if errors.Is(err, config.ErrInvalidModelSpec) {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
 		if errors.Is(err, storage.ErrAccountableCompactRerun) {
 			return nil, huma.Error409Conflict(err.Error())
 		}
@@ -3179,6 +3229,11 @@ func (s *Server) humaEnqueue(
 	}
 
 	requestedModel := strings.TrimSpace(req.Model)
+	if requestedModel != "" {
+		if err := config.ValidateModelSpec(req.Agent, requestedModel); err != nil {
+			return errorJSON(http.StatusBadRequest, err.Error()), nil
+		}
+	}
 	requestedProvider := strings.TrimSpace(req.Provider)
 
 	var rawRepoCfg map[string]any
@@ -3549,6 +3604,9 @@ func (s *Server) enqueueSingleAgent(
 		job, err = s.db.EnqueueJob(o)
 	}
 	if err != nil {
+		if errors.Is(err, config.ErrInvalidModelSpec) {
+			return errorJSON(http.StatusBadRequest, err.Error()), nil
+		}
 		return errorJSON(http.StatusInternalServerError, fmt.Sprintf("enqueue job: %v", err)), nil
 	}
 	if duplicate {

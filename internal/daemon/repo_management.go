@@ -5,11 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"go.kenn.io/roborev/internal/config"
+	"go.kenn.io/roborev/internal/daemon/joblog"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/storage/listing"
 )
@@ -167,14 +169,25 @@ func (s *Server) humaMoveRepo(_ context.Context, input *MoveRepoInput) (*struct{
 	return &struct{}{}, nil
 }
 
-func (s *Server) humaDeleteRepo(_ context.Context, input *DeleteRepoInput) (*struct{}, error) {
+func (s *Server) humaDeleteRepo(ctx context.Context, input *DeleteRepoInput) (*struct{}, error) {
 	s.scheduledRepoMu.Lock()
 	defer s.scheduledRepoMu.Unlock()
-	if err := s.db.DeleteRepo(input.Body.RepoID, input.Body.Cascade); err != nil {
+	jobIDs, err := s.db.DeleteRepoWithJobIDs(ctx, input.Body.RepoID, input.Body.Cascade)
+	if err != nil {
 		if errors.Is(err, storage.ErrRepoHasJobs) {
 			return nil, huma.Error409Conflict("cannot delete repository with existing jobs (use --cascade)")
 		}
 		return nil, repoManagementError(err)
+	}
+	if input.Body.Cascade {
+		if s.workerPool != nil {
+			for _, id := range jobIDs {
+				s.workerPool.CancelJob(id)
+			}
+		}
+		if err := joblog.RemoveJobLogs(jobIDs); err != nil {
+			log.Printf("Warning: deleted repo %d, but failed to remove job logs: %v", input.Body.RepoID, err)
+		}
 	}
 	return &struct{}{}, nil
 }
