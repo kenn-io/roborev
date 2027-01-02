@@ -145,7 +145,7 @@ func TestBackfillTokensRejectsLogFromPriorCanceledAttempt(t *testing.T) {
 	claimedFirst, err := db.ClaimJob("worker-1")
 	require.NoError(t, err)
 	require.Equal(t, job.ID, claimedFirst.ID)
-	jobtest.WriteCodexUsageLog(t, job, "prior-session", 1000, 100, 200)
+	jobtest.WriteCodexUsageLog(t, claimedFirst, "prior-session", 1000, 100, 200)
 
 	retried, err := db.RetryJob(job.ID, "worker-1", 3, 0)
 	require.NoError(t, err)
