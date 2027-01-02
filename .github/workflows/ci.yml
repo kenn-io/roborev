@@ -91,6 +91,8 @@ jobs:
               - 'internal/daemon/web_page_request_test.go'
               # Backup-agent fixtures must resolve as executables on Windows too.
               - 'internal/daemon/privacy_scrubbing_test.go'
+              # Pi checkout containment compares paths by each system's filename rules.
+              - 'internal/agent/pi_containment*.go'
               # Data-path error fixtures exercise platform-specific filesystem behavior.
               - 'internal/mcpconfig/**'
             # Files with the integration build tag. internal/storage uses the

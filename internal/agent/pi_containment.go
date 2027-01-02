@@ -24,12 +24,16 @@ import { fileURLToPath } from "node:url";
 const ROOT = %s;
 const CONFINED_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const IS_WIN = process.platform === "win32";
+const IS_MAC = process.platform === "darwin";
 const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
 const NARROW_NO_BREAK_SPACE = "\u202F";
 
 function comparisonKey(p) {
 	const resolved = path.resolve(p);
-	return IS_WIN ? resolved.toLowerCase() : resolved;
+	if (IS_WIN) return resolved.toLowerCase();
+	// macOS opens composed and decomposed spellings of a name as the same file,
+	// and realpathSync keeps the spelling it was given.
+	return IS_MAC ? resolved.normalize("NFC") : resolved;
 }
 
 const ROOT_KEY = comparisonKey(ROOT);
