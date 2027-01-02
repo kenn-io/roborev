@@ -452,27 +452,36 @@ func ResolveTrustedReviewMinSeverityFromConfig(
 	return ResolveTrustedReviewMinSeverity(ctx, "", repoPath, globalCfg)
 }
 
-func loadTrustedRepoConfig(ctx context.Context, repoPath string) (*RepoConfig, error) {
+// LoadTrustedRepoConfigWithRaw loads per-repo configuration and its raw TOML
+// map from the trusted default branch. When the default branch has no
+// .roborev.toml, only an untracked local .roborev.toml is used; full
+// filesystem fallback runs only when no default branch exists. A broken
+// default-branch config suppresses repo config (nil, nil, nil) to match
+// guidelines and exclude_patterns rather than reading the checkout or failing
+// reviews.
+func LoadTrustedRepoConfigWithRaw(ctx context.Context, repoPath string) (*RepoConfig, map[string]any, error) {
 	onDefault := LoadDefaultBranchConfig(ctx, repoPath)
 	if err := ctx.Err(); err != nil && onDefault.Ref == "" {
-		return nil, err
+		return nil, nil, err
 	}
 	if onDefault.Ref != "" {
 		if onDefault.Err != nil {
 			if (IsConfigParseError(onDefault.Err) && !IsConfigValidationError(onDefault.Err)) || IsExperimentConfigError(onDefault.Err) {
-				// Match guidelines and exclude_patterns: a broken default-branch
-				// .roborev.toml suppresses repo config and falls back to global
-				// config rather than reading the checkout or failing reviews.
-				return nil, nil
+				return nil, nil, nil
 			}
-			return nil, onDefault.Err
+			return nil, nil, onDefault.Err
 		}
 		if onDefault.Config != nil {
-			return onDefault.Config, nil
+			return onDefault.Config, onDefault.Raw, nil
 		}
-		return LoadUntrackedRepoConfig(ctx, repoPath)
+		return LoadUntrackedRepoConfigWithRaw(ctx, repoPath)
 	}
-	return LoadRepoConfig(repoPath)
+	return LoadRepoConfigWithRaw(repoPath)
+}
+
+func loadTrustedRepoConfig(ctx context.Context, repoPath string) (*RepoConfig, error) {
+	cfg, _, err := LoadTrustedRepoConfigWithRaw(ctx, repoPath)
+	return cfg, err
 }
 
 // ResolveReviewMinSeverityFromConfig resolves review severity from an

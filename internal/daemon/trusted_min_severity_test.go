@@ -138,4 +138,69 @@ func TestDaemonReviewMinSeverityUsesDefaultBranchForCommittedChanges(t *testing.
 		assert.Equal("critical", stored.MinSeverity)
 		assert.Equal(1, *review.VerdictBool)
 	})
+
+	t.Run("committed review ignores feature branch experiment override", func(t *testing.T) {
+		assert := assert.New(t)
+		server, db, _ := newTestServer(t)
+		repo := testutil.NewGitRepo(t)
+		repo.CommitFile(".roborev.toml", "review_min_severity = \"low\"\n", "default threshold")
+		repo.Run("checkout", "-b", "feature")
+		repo.CommitFile(".roborev.toml", `
+review_min_severity = "low"
+
+[experiments.branch-critical]
+enabled = true
+ratio = 1.0
+workflows = ["review"]
+
+[experiments.branch-critical.config]
+review_min_severity = "critical"
+`, "branch defines critical experiment")
+		head := repo.CommitFile("app.go", "package app\nfunc run() {}\n", "feature commit")
+		registerMediumAgent(t, "trusted-sev-branch-exp")
+
+		job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
+			RepoPath: repo.Path(), GitRef: head, Branch: "feature", Agent: "trusted-sev-branch-exp",
+		})
+		stored, review := runJob(t, server, db, job.ID)
+		assert.Equal("low", stored.MinSeverity)
+		assert.Equal(0, *review.VerdictBool, "feature branch experiment must not relax committed review severity")
+
+		// Dirty review still reads checkout experiments.
+		dirtyJob := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
+			RepoPath: repo.Path(), GitRef: "dirty", Branch: "feature", Agent: "trusted-sev-branch-exp",
+			DiffContent: "diff --git a/app.go b/app.go\n+var y = 2\n",
+		})
+		dirtyStored, dirtyReview := runJob(t, server, db, dirtyJob.ID)
+		assert.Equal("critical", dirtyStored.MinSeverity)
+		assert.Equal(1, *dirtyReview.VerdictBool)
+	})
+
+	t.Run("committed review applies default branch experiment definition", func(t *testing.T) {
+		assert := assert.New(t)
+		server, db, _ := newTestServer(t)
+		repo := testutil.NewGitRepo(t)
+		repo.CommitFile(".roborev.toml", `
+review_min_severity = "low"
+
+[experiments.default-high]
+enabled = true
+ratio = 1.0
+workflows = ["review"]
+
+[experiments.default-high.config]
+review_min_severity = "high"
+`, "default branch experiment")
+		repo.Run("checkout", "-b", "feature")
+		repo.CommitFile(".roborev.toml", "review_min_severity = \"low\"\n", "branch drops experiment")
+		head := repo.CommitFile("app.go", "package app\nfunc run() {}\n", "feature commit")
+		registerMediumAgent(t, "trusted-sev-default-exp")
+
+		job := enqueueViaHTTP(t, server, daemonapi.EnqueueRequest{
+			RepoPath: repo.Path(), GitRef: head, Branch: "feature", Agent: "trusted-sev-default-exp",
+		})
+		stored, review := runJob(t, server, db, job.ID)
+		assert.Equal("high", stored.MinSeverity)
+		assert.Equal(1, *review.VerdictBool)
+	})
 }

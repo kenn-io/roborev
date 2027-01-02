@@ -2360,29 +2360,36 @@ func ResolveAutoClosePassingReviews(repoPath string, globalCfg *Config) bool {
 	return resolveBool(globalVal, repoVal)
 }
 
-// LoadUntrackedRepoConfig loads per-repo config from .roborev.toml only when
-// the file is not tracked in Git. Commit and branch reviews use this so a
-// branch that commits its own .roborev.toml cannot override a default branch
-// that has only REVIEW.md (or no repo config at all), while an untracked local
-// .roborev.toml still applies during local setup.
-func LoadUntrackedRepoConfig(ctx context.Context, repoPath string) (*RepoConfig, error) {
+// LoadUntrackedRepoConfigWithRaw loads per-repo config and its raw TOML map
+// from .roborev.toml only when the file is not tracked in Git. Commit and
+// branch reviews use this so a branch that commits its own .roborev.toml
+// cannot override a default branch that has only REVIEW.md (or no repo config
+// at all), while an untracked local .roborev.toml still applies during local
+// setup.
+func LoadUntrackedRepoConfigWithRaw(ctx context.Context, repoPath string) (*RepoConfig, map[string]any, error) {
 	path := RepoConfigPathCtx(ctx, repoPath)
 	// When RepoConfigPathCtx falls back to the main worktree, it has already
 	// verified that the file is untracked there.
 	if rel, err := filepath.Rel(repoPath, path); err == nil && filepath.IsLocal(filepath.Clean(rel)) {
 		tracked, trackErr := git.HasTrackedFilesUnderCtx(ctx, repoPath, path)
 		if trackErr != nil || tracked {
-			return nil, nil
+			return nil, nil, nil
 		}
 	}
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	cfg, _, err := parseRepoConfig(data)
+	return parseRepoConfig(data)
+}
+
+// LoadUntrackedRepoConfig loads per-repo config from .roborev.toml only when
+// the file is not tracked in Git.
+func LoadUntrackedRepoConfig(ctx context.Context, repoPath string) (*RepoConfig, error) {
+	cfg, _, err := LoadUntrackedRepoConfigWithRaw(ctx, repoPath)
 	return cfg, err
 }
 
