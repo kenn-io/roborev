@@ -138,11 +138,9 @@ func (p *PgPool) ResolveLegacyReview(ctx context.Context, id uuid.UUID, raw json
 	if active {
 		_, err = tx.Exec(ctx, `UPDATE reviews SET structured_output = $2, output = '', verdict_bool = $3, updated_at = clock_timestamp(), updated_by_machine_id = $4 WHERE uuid = $1`, id, raw, verdict, uuid.New())
 	} else {
-		_, err = tx.Exec(ctx, `INSERT INTO reviews (uuid, job_uuid, agent, prompt, output, closed, closed_updated_at, closed_updated_by_machine_id, verdict_bool,
+		_, err = tx.Exec(ctx, `INSERT INTO reviews (uuid, job_uuid, agent, prompt, output, closed, verdict_bool,
  structured_output, reviewed_file_count, excluded_file_count, updated_by_machine_id, created_at, updated_at, job_enqueued_at, job_source_machine_id)
- SELECT r.uuid, r.job_uuid, r.agent, r.prompt, '', r.closed,
- COALESCE(r.closed_updated_at, CASE WHEN r.closed THEN COALESCE(r.updated_at, r.created_at) ELSE r.created_at END),
- COALESCE(r.closed_updated_by_machine_id, r.updated_by_machine_id), $3, $2,
+ SELECT r.uuid, r.job_uuid, r.agent, r.prompt, '', r.closed, $3, $2,
  r.reviewed_file_count, r.excluded_file_count, $4, r.created_at, clock_timestamp(), r.job_enqueued_at, r.job_source_machine_id
  FROM jsonb_populate_record(NULL::reviews, $1::jsonb) r`, record, raw, verdict, uuid.New())
 	}
