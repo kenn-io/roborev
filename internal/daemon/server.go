@@ -1181,15 +1181,67 @@ func (s *Server) SetCIPoller(cp *cipoll.CIPoller) {
 	})
 }
 
+func cloneJobForRerun(job *storage.ReviewJob, diff string, dirtyFiles []string) storage.EnqueueOpts {
+	prompt := ""
+	if job.UsesStoredPrompt() || job.Source == storage.JobSourceReviewPrompt {
+		prompt = job.Prompt
+	}
+	opts := storage.EnqueueOpts{
+		RepoID:                job.RepoID,
+		CommitID:              job.CommitIDValue(),
+		GitRef:                job.GitRef,
+		Branch:                job.Branch,
+		CheckLogLabel:         job.CheckLogLabel,
+		CIBaseBranch:          job.CIBaseBranch,
+		Agent:                 job.Agent,
+		Model:                 job.Model,
+		Provider:              job.Provider,
+		RequestedModel:        job.RequestedModel,
+		RequestedProvider:     job.RequestedProvider,
+		Reasoning:             job.Reasoning,
+		ReviewType:            job.ReviewType,
+		PatchID:               job.PatchID,
+		DiffContent:           diff,
+		DirtyFiles:            dirtyFiles,
+		Prompt:                prompt,
+		PromptPrebuilt:        job.Source == storage.JobSourceReviewPrompt,
+		OutputPrefix:          job.OutputPrefix,
+		AnalysisType:          job.AnalysisType,
+		AnalysisFiles:         append([]string(nil), job.AnalysisFiles...),
+		AnalysisCommitSHA:     job.AnalysisCommitSHA,
+		Agentic:               job.Agentic,
+		JobType:               job.JobType,
+		Source:                job.Source,
+		WorktreePath:          job.WorktreePath,
+		MinSeverity:           job.MinSeverity,
+		BackupAgent:           job.BackupAgent,
+		BackupModel:           job.BackupModel,
+		PanelMemberConfigJSON: job.PanelMemberConfigJSON,
+	}
+	if job.BudgetOriginalAgent != "" {
+		opts.Agent = job.BudgetOriginalAgent
+		opts.BackupAgent = job.BudgetOriginalBackupAgent
+		opts.BackupModel = job.BudgetOriginalBackupModel
+	}
+	restoreFallbackPrimary(&opts, workerpool.JobFallbacks(job))
+	return opts
+}
+
 func resolveRerunOpts(
 	ctx context.Context,
 	job *storage.ReviewJob,
 	cfg *config.Config,
 	assignment *storage.ExperimentAssignmentInput,
 	selectedAgent string,
-) (storage.ReenqueueOpts, error) {
+	diff string,
+	dirtyFiles []string,
+) (storage.EnqueueOpts, error) {
+	opts := cloneJobForRerun(job, diff, dirtyFiles)
 	if events.HasSuppliedReviewSettings(job) {
-		return suppliedReviewRerunOpts(job, cfg, selectedAgent)
+		if err := applySuppliedReviewRerunOpts(&opts, job, cfg, selectedAgent); err != nil {
+			return storage.EnqueueOpts{}, err
+		}
+		return opts, nil
 	}
 	// Budget routing changes the effective execution choice for one retry
 	// chain. Resolve a manual rerun's model and availability from its original
@@ -1208,64 +1260,74 @@ func resolveRerunOpts(
 	} else if job.WorktreePath != "" {
 		resolutionPath = daemonapi.ValidatedWorktreePath(job.WorktreePath, job.RepoPath)
 		if resolutionPath == "" {
-			return storage.ReenqueueOpts{}, fmt.Errorf("rerun job worktree path is stale or invalid")
+			return storage.EnqueueOpts{}, fmt.Errorf("rerun job worktree path is stale or invalid")
 		}
 	}
 
 	if err := config.ValidateRepoConfig(resolutionPath); err != nil {
-		return storage.ReenqueueOpts{}, fmt.Errorf("resolve workflow config: %w", err)
+		return storage.EnqueueOpts{}, fmt.Errorf("resolve workflow config: %w", err)
 	}
 	if assignment != nil {
 		if strings.TrimSpace(selectedAgent) != "" {
-			return storage.ReenqueueOpts{}, errors.New("frozen experiment jobs cannot change agents on rerun")
+			return storage.EnqueueOpts{}, errors.New("frozen experiment jobs cannot change agents on rerun")
 		}
 		var plan reviewplan.ExperimentJobPlan
 		if err := json.Unmarshal([]byte(assignment.EffectiveConfigJSON), &plan); err != nil {
-			return storage.ReenqueueOpts{}, fmt.Errorf("decode frozen experiment plan: %w", err)
+			return storage.EnqueueOpts{}, fmt.Errorf("decode frozen experiment plan: %w", err)
 		}
 		planHash, err := config.FingerprintExperimentConfig(plan)
 		if err != nil {
-			return storage.ReenqueueOpts{}, fmt.Errorf("fingerprint frozen experiment plan: %w", err)
+			return storage.EnqueueOpts{}, fmt.Errorf("fingerprint frozen experiment plan: %w", err)
 		}
 		if planHash != assignment.EffectiveConfigHash {
-			return storage.ReenqueueOpts{}, errors.New("frozen experiment plan does not match its attribution")
+			return storage.EnqueueOpts{}, errors.New("frozen experiment plan does not match its attribution")
 		}
 		if err := validateRerunAgent(
 			resolutionPath, plan.Agent, plan.BackupAgent, cfg,
 		); err != nil {
-			return storage.ReenqueueOpts{}, err
+			return storage.EnqueueOpts{}, err
 		}
-		return storage.ReenqueueOpts{
-			Agent: plan.Agent, Model: plan.Model, Provider: plan.Provider,
-			Reasoning: plan.Reasoning, ReviewType: plan.ReviewType,
-			MinSeverity: plan.MinSeverity, BackupAgent: plan.BackupAgent,
-			BackupModel: plan.BackupModel, RestorePlan: true,
-		}, nil
+		opts.Agent = plan.Agent
+		opts.Model = plan.Model
+		opts.Provider = plan.Provider
+		opts.Reasoning = plan.Reasoning
+		opts.ReviewType = plan.ReviewType
+		opts.MinSeverity = plan.MinSeverity
+		opts.BackupAgent = plan.BackupAgent
+		opts.BackupModel = plan.BackupModel
+		opts.Experiment = assignment
+		return opts, nil
 	}
 
 	workflow := reviewplan.WorkflowForJob(job.JobType, job.ReviewType)
 	selectedAgent = strings.TrimSpace(selectedAgent)
 	if job.AnalysisType != "" && rerunAgent != "" && (selectedAgent == "" || agent.CanonicalName(selectedAgent) == agent.CanonicalName(job.Agent)) {
 		if err := validateRerunAgent(resolutionPath, job.Agent, job.BackupAgent, cfg); err != nil {
-			return storage.ReenqueueOpts{}, err
+			return storage.EnqueueOpts{}, err
 		}
 		model, err := resolveAnalysisRerunModel(job, cfg, resolutionPath, job.Agent, job.RequestedModel)
 		if err != nil {
-			return storage.ReenqueueOpts{}, err
+			return storage.EnqueueOpts{}, err
 		}
-		return storage.ReenqueueOpts{Agent: job.Agent, Model: model, Provider: job.RequestedProvider}, nil
+		opts.Agent = job.Agent
+		opts.Model = model
+		opts.Provider = job.RequestedProvider
+		return opts, nil
 	}
 	if job.AnalysisType != "" && selectedAgent == "" {
 		if err := validateRerunAgent(resolutionPath, job.Agent, job.BackupAgent, cfg); err != nil {
-			return storage.ReenqueueOpts{}, err
+			return storage.EnqueueOpts{}, err
 		}
-		return storage.ReenqueueOpts{Agent: job.Agent, Model: job.Model, Provider: job.Provider}, nil
+		opts.Agent = job.Agent
+		opts.Model = job.Model
+		opts.Provider = job.Provider
+		return opts, nil
 	}
 	resolution, err := agent.ResolveWorkflowConfig(
 		"", resolutionPath, cfg, workflow, job.Reasoning,
 	)
 	if err != nil {
-		return storage.ReenqueueOpts{}, fmt.Errorf("resolve workflow config: %w", err)
+		return storage.EnqueueOpts{}, fmt.Errorf("resolve workflow config: %w", err)
 	}
 	var selected agent.Agent
 	// An ordinary review that failed sign-in moves to the agent a new review
@@ -1285,38 +1347,39 @@ func resolveRerunOpts(
 				resolution.RepoConfig, selectedAgent, cfg,
 			)
 			if err != nil {
-				return storage.ReenqueueOpts{}, fmt.Errorf(
+				return storage.EnqueueOpts{}, fmt.Errorf(
 					"resolve selected agent %q: %w", selectedAgent, err,
 				)
 			}
 		}
 		if job.JobType == storage.JobTypeClassify && !agent.IsSchemaAgent(selected) {
-			return storage.ReenqueueOpts{}, fmt.Errorf(
+			return storage.EnqueueOpts{}, fmt.Errorf(
 				"classifier reruns require a production SchemaAgent, got %q", selectedAgent,
 			)
 		}
 		if err := agent.ValidateStructuredReviewSelection(job.ReviewType, selected); err != nil {
-			return storage.ReenqueueOpts{}, err
+			return storage.EnqueueOpts{}, err
 		}
-		// Reenqueueing deletes the stored review, so an agent that cannot
-		// enforce the tool policy must be refused before that.
 		tools, err := workerpool.ReviewJobTools(ctx, job, resolutionPath, cfg)
 		if err != nil {
-			return storage.ReenqueueOpts{}, err
+			return storage.EnqueueOpts{}, err
 		}
 		if err := agent.ValidateReviewToolSelection(tools, selected, job.Agentic); err != nil {
-			return storage.ReenqueueOpts{}, err
+			return storage.EnqueueOpts{}, err
 		}
 		if job.IsGoalReviewJob() {
 			if err := goalreview.ValidateAgent(selected); err != nil {
-				return storage.ReenqueueOpts{}, err
+				return storage.EnqueueOpts{}, err
 			}
 		}
 		storageName := agent.StorageNameFromConfig(
 			agent.CanonicalName(selectedAgent), resolution.RepoConfig, cfg,
 		)
 		if job.AnalysisType != "" && storageName == job.Agent {
-			return storage.ReenqueueOpts{Agent: storageName, Model: job.Model, Provider: job.Provider}, nil
+			opts.Agent = storageName
+			opts.Model = job.Model
+			opts.Provider = job.Provider
+			return opts, nil
 		}
 		// Keep the original request as provenance, but do not carry its
 		// model or provider override into a different agent's execution.
@@ -1324,26 +1387,24 @@ func resolveRerunOpts(
 		if job.AnalysisType != "" {
 			model, err = resolveAnalysisRerunModel(job, cfg, resolutionPath, storageName, "")
 			if err != nil {
-				return storage.ReenqueueOpts{}, err
+				return storage.EnqueueOpts{}, err
 			}
 		}
 		if job.JobType == storage.JobTypeClassify {
 			model = config.ResolveClassifyModel("", resolutionPath, cfg)
 		}
-		return storage.ReenqueueOpts{
-			Agent: storageName,
-			Model: model,
-		}, nil
+		opts.Agent = storageName
+		opts.Model = model
+		opts.Provider = ""
+		return opts, nil
 	}
 
-	backupAgent, backupModel := effectiveRerunBackup(job, resolution, cfg)
-	if backupAgent != "" {
-		if err := config.ValidateModelSpec(backupAgent, backupModel); err != nil {
-			return storage.ReenqueueOpts{}, err
-		}
+	backupAgent := resolution.BackupAgent
+	if strings.TrimSpace(job.BackupAgent) != "" {
+		backupAgent = job.BackupAgent
 	}
 	if err := validateRerunAgent(resolutionPath, job.Agent, backupAgent, cfg); err != nil {
-		return storage.ReenqueueOpts{}, err
+		return storage.EnqueueOpts{}, err
 	}
 
 	provider := strings.TrimSpace(job.RequestedProvider)
@@ -1356,12 +1417,13 @@ func resolveRerunOpts(
 		provider = strings.TrimSpace(job.Provider)
 		model = strings.TrimSpace(job.Model)
 	}
-	if requested != "" {
-		return storage.ReenqueueOpts{Agent: rerunAgent, Model: model, Provider: provider}, nil
+	if requested == "" {
+		model = resolution.ModelForSelectedAgent(job.Agent, "")
 	}
-
-	model = resolution.ModelForSelectedAgent(job.Agent, "")
-	return storage.ReenqueueOpts{Agent: rerunAgent, Model: model, Provider: provider}, nil
+	opts.Agent = job.Agent
+	opts.Model = model
+	opts.Provider = provider
+	return opts, nil
 }
 
 func resolveAnalysisRerunModel(job *storage.ReviewJob, cfg *config.Config, path, selectedAgent, requestedModel string) (string, error) {
@@ -1384,45 +1446,6 @@ func resolveAnalysisRerunModel(job *storage.ReviewJob, cfg *config.Config, path,
 		model = override
 	}
 	return model, nil
-}
-
-// effectiveRerunBackup mirrors workerpool.ResolveBackupAgent/ResolveBackupModel
-// so rerun validation only checks a backup agent and model that would actually
-// be used on failover.
-func effectiveRerunBackup(job *storage.ReviewJob, resolution agent.WorkflowConfig, cfg *config.Config) (string, string) {
-	if job.Source == storage.JobSourceRebuttal {
-		return "", ""
-	}
-	storedBackup := strings.TrimSpace(job.BackupAgent)
-	if (job.FrozenExperimentPlan != nil || events.HasSuppliedReviewSettings(job)) && storedBackup == "" {
-		return "", ""
-	}
-	if storedBackup != "" {
-		return storedBackup, job.BackupModel
-	}
-	if job.JobType == storage.JobTypeSynthesis {
-		return "", ""
-	}
-	backup := strings.TrimSpace(resolution.BackupAgent)
-	if backup == "" {
-		return "", ""
-	}
-	resolved, err := agent.GetAvailableExactWithConfigFromConfig(resolution.RepoConfig, backup, cfg)
-	if err != nil {
-		return "", ""
-	}
-	if job.IsGoalReviewJob() && goalreview.ValidateAgent(resolved) != nil {
-		return "", ""
-	}
-	hasFallbacks := len(workerpool.JobFallbacks(job).Fallbacks) > 0
-	if resolution.AgentMatches(resolved.Name(), job.Agent) && !hasFallbacks {
-		return "", ""
-	}
-	res := resolution
-	if hasFallbacks {
-		res.PreferredAgent = ""
-	}
-	return resolved.Name(), res.ModelForSelectedAgent(resolved.Name(), "")
 }
 
 func validateRerunAgent(repoPath string, agentName string, backupAgent string, cfg *config.Config) error {
@@ -2769,7 +2792,6 @@ func (s *Server) humaRerunJob(
 		return nil, huma.Error400BadRequest("rebuttal jobs cannot be rerun; submit a new rebuttal on the original review")
 	}
 
-	// A rerun would delete the job's saved result.
 	if job.IsFixJob() {
 		return nil, huma.Error400BadRequest(storage.FixJobRemovedMessage)
 	}
@@ -2800,6 +2822,19 @@ func (s *Server) humaRerunJob(
 		)
 	}
 
+	diff, err := s.db.GetJobDiffContent(job.ID)
+	if err != nil {
+		return nil, huma.Error500InternalServerError(
+			fmt.Sprintf("load job diff: %v", err),
+		)
+	}
+	dirtyFiles, err := s.db.GetJobDirtyFiles(job.ID)
+	if err != nil {
+		return nil, huma.Error500InternalServerError(
+			fmt.Sprintf("load job dirty files: %v", err),
+		)
+	}
+
 	jobUUID := uuid.Nil()
 	if job.UUID != nil {
 		jobUUID = *job.UUID
@@ -2811,11 +2846,12 @@ func (s *Server) humaRerunJob(
 		)
 	}
 	rerunOpts, err := resolveRerunOpts(
-		ctx, job, s.configWatcher.Config(), assignment, selectedAgent,
+		ctx, job, s.configWatcher.Config(), assignment, selectedAgent, diff, dirtyFiles,
 	)
 	if err != nil {
 		return nil, huma.Error400BadRequest(err.Error())
 	}
+	var scheduleRetry *storage.AnalysisScheduleEntry
 	if job.Source == storage.JobSourceScheduled && job.AnalysisType != "" {
 		// Keep the scheduler from overwriting the watch added by the rerun.
 		s.scheduleRetryMu.Lock()
@@ -2832,12 +2868,12 @@ func (s *Server) humaRerunJob(
 			}
 		}
 		if watch {
-			rerunOpts.ScheduleRetry = &storage.AnalysisScheduleEntry{Type: job.AnalysisType, Files: job.AnalysisFiles, Job: job.ID}
+			scheduleRetry = &storage.AnalysisScheduleEntry{Type: job.AnalysisType, Files: job.AnalysisFiles}
 		}
 	}
 
-	resultJobID, replayed, err := s.db.ReenqueueJobWithRequest(
-		input.Body.JobID, rerunOpts, requestID,
+	newJob, replayed, err := s.db.EnqueueRerunJob(
+		ctx, input.Body.JobID, rerunOpts, requestID, scheduleRetry,
 	)
 	if err != nil {
 		if errors.Is(err, config.ErrInvalidModelSpec) {
@@ -2856,21 +2892,14 @@ func (s *Server) humaRerunJob(
 		)
 	}
 	if !replayed {
-		s.workerPool.InvalidateBudgetSpend()
-		if rerunOpts.Agent != "" {
-			job.Agent = rerunOpts.Agent
-		}
-		s.broadcastRerunEnqueued(resultJobID, job.UUID, job)
-		// A rerun deletes the job's review, so search must drop it now rather
-		// than at the next safety sweep.
-		if s.searchReconciler != nil {
-			s.searchReconciler.WakeJob(input.Body.JobID)
-		}
+		broadcastSource := *job
+		broadcastSource.Agent = newJob.Agent
+		s.broadcastRerunEnqueued(newJob.ID, newJob.UUID, &broadcastSource)
 	}
 
 	resp := &daemonapi.RerunJobOutput{}
 	resp.Body.Success = true
-	resp.Body.JobID = resultJobID
+	resp.Body.JobID = newJob.ID
 	resp.Body.RequestID = requestID
 	return resp, nil
 }

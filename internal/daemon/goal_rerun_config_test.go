@@ -66,7 +66,9 @@ func TestGoalReviewRerunConfigPolicy(t *testing.T) {
 			response := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID}))
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 
-			rerun, err := db.GetJobByID(job.ID)
+			rerunID := decodeRerunJobID(t, response)
+			require.NotEqual(t, job.ID, rerunID)
+			rerun, err := db.GetJobByID(rerunID)
 			require.NoError(t, err)
 			assert := assert.New(t)
 			assert.Equal(storage.JobStatusQueued, rerun.Status)

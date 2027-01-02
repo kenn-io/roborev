@@ -216,7 +216,11 @@ review_backup_model = "sonnet@"
 	rec := httptest.NewRecorder()
 	server.httpServer.Handler.ServeHTTP(rec, req)
 
-	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	rerunID := decodeRerunJobID(t, rec)
+	require.NotEqual(t, job.ID, rerunID)
+	// Even when dynamic backup config is invalid, the rerun runs as a separate
+	// job and leaves the original finished review intact.
 	review, err := db.GetReviewByJobID(job.ID)
 	require.NoError(t, err)
 	assert.Contains(t, review.Output, "keep this review")
@@ -262,7 +266,9 @@ func TestRerunIgnoresUnusedInvalidBackupConfig(t *testing.T) {
 		rec := httptest.NewRecorder()
 		server.httpServer.Handler.ServeHTTP(rec, req)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-		require.NoError(t, db.CancelJob(job.ID))
+		rerunID := decodeRerunJobID(t, rec)
+		require.NotEqual(t, job.ID, rerunID)
+		require.NoError(t, db.CancelJob(rerunID))
 	}
 
 	t.Run("unavailable backup agent", func(t *testing.T) {
@@ -326,7 +332,9 @@ review_backup_model = "sonnet@"
 		rerunRec := httptest.NewRecorder()
 		server.httpServer.Handler.ServeHTTP(rerunRec, rerunReq)
 		require.Equal(t, http.StatusOK, rerunRec.Code, rerunRec.Body.String())
-		require.NoError(t, db.CancelJob(enqueued.ID))
+		rerunID := decodeRerunJobID(t, rerunRec)
+		require.NotEqual(t, enqueued.ID, rerunID)
+		require.NoError(t, db.CancelJob(rerunID))
 	})
 
 	t.Run("acp backup discards unrelated global default_backup_model", func(t *testing.T) {

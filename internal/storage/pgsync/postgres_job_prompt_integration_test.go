@@ -87,7 +87,7 @@ func TestIntegrationImportedRerunSyncsContent(t *testing.T) { //nolint:parallelt
 	require.Len(t, remote, 1)
 	var localID int64
 	require.NoError(t, b.DB.QueryRowContext(t.Context(), `SELECT id FROM review_jobs WHERE uuid = ?`, job.UUID).Scan(&localID))
-	require.NoError(t, b.DB.ReenqueueJob(localID, storage.ReenqueueOpts{Agent: "second-agent"}))
+	simulateLegacyInPlaceRerun(t, b.DB, localID, "second-agent")
 	claimed, err := b.DB.ClaimJob("rerun-worker")
 	require.NoError(t, err)
 	require.NotNil(t, claimed)

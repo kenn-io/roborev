@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -89,8 +91,14 @@ func TestGoalEnqueueFrozen(t *testing.T) {
 	assert.Equal(t, snapshot.ID(), job.GitRef)
 	require.NoError(t, os.RemoveAll(filepath.Join(repo.Path(), "docs")))
 	require.NoError(t, db.CancelJob(job.ID))
-	require.NoError(t, db.ReenqueueJob(job.ID, storage.ReenqueueOpts{}))
-	rerun, err := db.GetJobByID(job.ID)
+	rr := serveHuma(t, server, http.MethodPost, "/api/job/rerun", fmt.Appendf(nil, `{"job_id":%d}`, job.ID))
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	var rerunResp struct {
+		JobID int64 `json:"job_id"`
+	}
+	testutil.DecodeJSON(t, rr, &rerunResp)
+	require.NotEqual(t, job.ID, rerunResp.JobID)
+	rerun, err := db.GetJobByID(rerunResp.JobID)
 	require.NoError(t, err)
 	assert.Equal(t, job.Prompt, rerun.Prompt)
 }

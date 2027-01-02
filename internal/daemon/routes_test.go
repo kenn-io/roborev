@@ -123,7 +123,7 @@ func TestHumaListJobs(t *testing.T) {
 func TestHumaListJobsCursorPaginationRemainsStableAcrossRerun(t *testing.T) {
 	srv, db, _ := newTestServer(t)
 	repo := testutil.CreateTestRepo(t, db)
-	jobs := testutil.CreateTestJobs(t, db, repo, 5, "test-agent")
+	jobs := testutil.CreateTestJobs(t, db, repo, 5, "test")
 	base := time.Now().Add(-5 * time.Hour).UTC().Truncate(time.Second)
 	for index, job := range jobs {
 		_, err := db.ExecContext(t.Context(),
@@ -149,9 +149,14 @@ func TestHumaListJobsCursorPaginationRemainsStableAcrossRerun(t *testing.T) {
 	assert.True(t, page1.HasMore)
 	require.NotNil(t, page1.NextCursor)
 
-	// Moving the boundary row to the front must not move the cursor boundary.
+	// Enqueuing a rerun of the boundary row creates a new job at the front
+	// without moving the cursor boundary or shifting page 2.
 	boundaryID := page1.Jobs[len(page1.Jobs)-1].ID
-	require.NoError(t, db.ReenqueueJob(boundaryID, storage.ReenqueueOpts{}))
+	rrRerun := serveHuma(
+		t, srv, http.MethodPost, "/api/job/rerun",
+		fmt.Appendf(nil, `{"job_id":%d}`, boundaryID),
+	)
+	require.Equal(t, http.StatusOK, rrRerun.Code, rrRerun.Body.String())
 
 	rr2 := serveHuma(t, srv, http.MethodGet,
 		fmt.Sprintf("/api/jobs?limit=10&cursor=%s", url.QueryEscape(*page1.NextCursor)), nil,

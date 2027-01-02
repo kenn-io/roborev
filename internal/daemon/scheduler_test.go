@@ -538,9 +538,9 @@ func TestScheduledAnalysisRetryAfterIntervalChange(t *testing.T) {
 				require.NoError(t, err)
 				watcher.poll(t.Context(), now.Add(time.Hour))
 				if rerun {
-					_, err = server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: jobs[0].ID}})
+					rerunOut, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: jobs[0].ID}})
 					require.NoError(t, err)
-					jobtest.SetJobStatus(t, db, jobs[0].ID, storage.JobStatusFailed)
+					jobtest.SetJobStatus(t, db, rerunOut.Body.JobID, storage.JobStatusFailed)
 					watcher = &analysisScheduler{server: server, lastRun: map[int64]time.Time{}, openCommit: watcher.openCommit}
 				}
 				jobtest.SetJobStatus(t, db, manual.ID, storage.JobStatusFailed)
@@ -577,12 +577,12 @@ func TestScheduledAnalysisRetryAfterIntervalChange(t *testing.T) {
 				case "removed type":
 					cfg.Schedule.Types = []string{"complexity"}
 				}
-				_, err = server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: jobs[0].ID}})
+				rerunOut, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: jobs[0].ID}})
 				require.NoError(t, err)
 				retry, err := db.AnalysisScheduleRetry(t.Context(), registered.ID)
 				require.NoError(t, err)
 				if change == "enabled" {
-					assert.Equal(t, []storage.AnalysisScheduleEntry{{Type: "refactor", Files: []string{"a.go"}, Job: jobs[0].ID}}, retry)
+					assert.Equal(t, []storage.AnalysisScheduleEntry{{Type: "refactor", Files: []string{"a.go"}, Job: rerunOut.Body.JobID}}, retry)
 				} else {
 					assert.Empty(t, retry)
 				}

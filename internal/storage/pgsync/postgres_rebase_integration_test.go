@@ -93,7 +93,7 @@ func TestIntegration_SyncPreservesLocalRebaseOnSecondMachine(t *testing.T) { //n
 	assert.Equal("sha-rebased-b", refAfter)
 
 	// A newer attempt (rerun) from machine A replaces the local rebase override.
-	require.NoError(t, a.DB.ReenqueueJob(jobA.ID, storage.ReenqueueOpts{}))
+	simulateLegacyInPlaceRerun(t, a.DB, jobA.ID, "")
 	claimed2, err := a.DB.ClaimJob("worker-a-2")
 	require.NoError(t, err)
 	require.Equal(t, jobA.ID, claimed2.ID)

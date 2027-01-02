@@ -20,15 +20,16 @@ func TestSaveJobTokenUsageIgnoresStaleSession(t *testing.T) {
 	commit := createCommit(t, db, repo.ID, "stale-sha")
 	job := enqueueJob(t, db, repo.ID, commit.ID, "stale-sha")
 
-	// Attempt A runs under "sess-A" and completes; its usage write lands.
-	setJobStatus(t, db, job.ID, JobStatusDone)
-	setJobSession(t, db, job.ID, "sess-A")
+	// Attempt A runs under "sess-A" and is retried (clearing session_id +
+	// token_usage), then a new attempt claims it under "sess-B".
+	claimJob(t, db, "worker-1")
+	require.NoError(t, db.SaveJobSessionID(job.ID, "worker-1", "sess-A"))
 	require.NoError(t, db.SaveJobTokenUsage(
 		job.ID, "sess-A", `{"cost_usd":5.00,"has_cost":true}`))
 
-	// The job is re-enqueued (clearing session_id + token_usage) and a new
-	// attempt claims it under "sess-B".
-	require.NoError(t, db.ReenqueueJob(job.ID, ReenqueueOpts{}))
+	retried, err := db.RetryJob(job.ID, "worker-1", 3, 0)
+	require.NoError(t, err)
+	require.True(t, retried)
 	setJobSession(t, db, job.ID, "sess-B")
 
 	// Attempt A's delayed usage fetch finally writes back, keyed by the old

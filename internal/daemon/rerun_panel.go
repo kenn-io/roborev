@@ -114,7 +114,7 @@ func applyExperimentJobPlan(opts *storage.EnqueueOpts, plan reviewplan.Experimen
 // the original run intact as history. EnqueuePanelRun re-blocks the new
 // synthesis until the new members finish.
 func (s *Server) rerunPanelRun(job *storage.ReviewJob, requestID uuid.UUID) (*daemonapi.RerunJobOutput, error) {
-	// Require the same terminal states as ReenqueueJob so a queued/running
+	// Require the same terminal states as EnqueueRerunJob so a queued/running
 	// synthesis cannot be rerun into a second active run alongside the original.
 	if !cipoll.IsRerunnableStatus(job.Status) {
 		return nil, huma.Error404NotFound("job not found or not rerunnable")

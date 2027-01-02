@@ -6074,7 +6074,7 @@ func TestPanelSynthesisRerunDoesNotSupersedeAttempt(t *testing.T) {
 		"the pending open intent must not be cancelled")
 	assert.NotContains(got.flashMessage, "open request canceled",
 		"no misleading 'job is rerunning -- open request canceled' flash: nothing was cancelled")
-	assert.Contains(got.flashMessage, "Panel rerun queued",
+	assert.Contains(got.flashMessage, "Rerun queued",
 		"the accepted rerun is confirmed instead, since this job's own row does not visibly change")
 	_ = prevFlash
 
@@ -6110,7 +6110,7 @@ func TestRerunDispatchRecordsPanelRunShape(t *testing.T) {
 	require.NoError(rm.err)
 	assert.True(rm.spawnsNewRun, "a synthesis parent's rerun spawns a new panel run")
 
-	// Ordinary job: the flag stays false.
+	// Ordinary job: every rerun now creates a new job, so the flag is true too.
 	_, m2 := mockServerModel(t, rerunOK)
 	m2.currentView = viewQueue
 	m2.jobs = testQueueJobs()
@@ -6120,7 +6120,7 @@ func TestRerunDispatchRecordsPanelRunShape(t *testing.T) {
 	rm2, ok := cmd2().(rerunResultMsg)
 	require.True(ok)
 	require.NoError(rm2.err)
-	assert.False(rm2.spawnsNewRun, "an ordinary rerun re-runs the job in place")
+	assert.True(rm2.spawnsNewRun, "every rerun creates a new job")
 }
 
 // ---------------------------------------------------------------------------
@@ -6268,7 +6268,7 @@ func TestRerunKeyLeavesSynthesisParentRowIntact(t *testing.T) {
 	res2, _ := got.handleRerunResultMsg(rm)
 	final := res2.(model)
 	assertSynthesisRowIntact(t, final, 2)
-	assert.Contains(final.flashMessage, "Panel rerun queued",
+	assert.Contains(final.flashMessage, "Rerun queued",
 		"the accepted rerun is confirmed by a flash, since the row itself does not change")
 }
 
@@ -6495,12 +6495,11 @@ func TestRerunAgentPickerSubmission(t *testing.T) { //nolint:paralleltest // glo
 	registerRerunPickerAgent(t, "picker-current")
 	registerRerunPickerAgent(t, "picker-selected")
 	for _, tt := range []struct {
-		status     int
-		wantAgent  string
-		wantStatus storage.JobStatus
+		status    int
+		wantFlash string
 	}{
-		{http.StatusOK, "picker-selected", storage.JobStatusQueued},
-		{http.StatusBadRequest, "picker-current", storage.JobStatusDone},
+		{http.StatusOK, "Rerun queued"},
+		{http.StatusBadRequest, "agent unavailable"},
 	} {
 		t.Run(http.StatusText(tt.status), func(t *testing.T) {
 			var request struct {
@@ -6523,15 +6522,16 @@ func TestRerunAgentPickerSubmission(t *testing.T) { //nolint:paralleltest // glo
 			m = res.(model)
 			require.NotNil(t, cmd)
 			assert.Equal(t, viewQueue, m.currentView)
-			assert.Equal(t, storage.JobStatusQueued, m.jobs[0].Status)
-			assert.Equal(t, "picker-selected", m.jobs[0].Agent)
+			assert.Equal(t, storage.JobStatusDone, m.jobs[0].Status, "source row stays done while rerun spawns a new job")
+			assert.Equal(t, "picker-current", m.jobs[0].Agent, "source row keeps its original agent")
 
 			res, _ = m.Update(cmd())
 			m = res.(model)
 			assert.Equal(t, int64(42), request.JobID)
 			assert.Equal(t, "picker-selected", request.Agent)
-			assert.Equal(t, tt.wantAgent, m.jobs[0].Agent)
-			assert.Equal(t, tt.wantStatus, m.jobs[0].Status)
+			assert.Equal(t, "picker-current", m.jobs[0].Agent)
+			assert.Equal(t, storage.JobStatusDone, m.jobs[0].Status)
+			assert.Contains(t, m.flashMessage, tt.wantFlash)
 		})
 	}
 }
@@ -6596,7 +6596,7 @@ func TestPanelRerunSuppressesDuplicateDispatch(t *testing.T) {
 	res2, cmd2 := m.handleRerunKey()
 	m2 := res2.(model)
 	assert.Nil(cmd2, "a second 'r' must not spawn a second panel run")
-	assert.Contains(m2.flashMessage, "Panel rerun already in progress",
+	assert.Contains(m2.flashMessage, "Rerun already in progress",
 		"and must say so rather than doing nothing silently")
 
 	// The result releases the slot, so a deliberate later rerun still works.
@@ -6655,10 +6655,10 @@ func TestCtrlPanelRerunSuppressesDuplicateDispatch(t *testing.T) {
 		"and must report an explicit error so a scripted caller can tell")
 }
 
-// TestOrdinaryRerunUnaffectedBySuppression: an ordinary job's own optimistic
-// re-queue is what suppresses its second press, exactly as before, and it
-// never enters the panel set.
-func TestOrdinaryRerunUnaffectedBySuppression(t *testing.T) {
+// TestOrdinaryRerunSuppressesDuplicateDispatch: ordinary reruns now leave the
+// source row intact and create a new job, so they use the same in-flight
+// suppression slot as panel reruns.
+func TestOrdinaryRerunSuppressesDuplicateDispatch(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
@@ -6670,11 +6670,13 @@ func TestOrdinaryRerunUnaffectedBySuppression(t *testing.T) {
 	res, cmd := m.handleRerunKey()
 	m = res.(model)
 	require.NotNil(cmd)
-	assert.Empty(m.panelRerunInFlight, "an ordinary rerun uses no suppression slot")
-	assert.Equal(storage.JobStatusQueued, m.jobs[1].Status)
+	assert.True(m.panelRerunInFlight[2], "an ordinary rerun uses the in-flight suppression slot")
+	assert.Equal(storage.JobStatusDone, m.jobs[1].Status, "source row stays done while rerun spawns a new job")
 
-	_, cmd2 := m.handleRerunKey()
-	assert.Nil(cmd2, "the optimistic queued status still suppresses the second press")
+	res2, cmd2 := m.handleRerunKey()
+	m2 := res2.(model)
+	assert.Nil(cmd2, "the in-flight slot suppresses a second press")
+	assert.Contains(m2.flashMessage, "Rerun already in progress")
 }
 
 // TestFailedPanelRerunKeepsInterleavedRowState is FINDING 2's repro: the row

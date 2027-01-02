@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"database/sql"
 	"encoding/json/jsontext"
 	"testing"
 	"uuid"
@@ -35,10 +34,11 @@ func TestAccountableCompactRerunGuardIsAtomic(t *testing.T) {
 	beforeSource, err := db.GetReviewByJobID(source.ID)
 	require.NoError(t, err)
 	requestID := uuid.New()
-	_, _, err = db.ReenqueueJobWithRequest(job.ID, ReenqueueOpts{Agent: "test"}, requestID)
+	_, _, err = db.EnqueueRerunJob(t.Context(), job.ID, EnqueueOpts{RepoID: repo.ID, GitRef: "compact", Agent: "test", JobType: JobTypeCompact, Prompt: "compact source snapshot"}, requestID, nil)
 	require.ErrorIs(t, err, ErrAccountableCompactRerun)
 	require.EqualError(t, err, "this completed compact review cannot be rerun; run roborev compact again")
-	require.ErrorIs(t, db.ReenqueueJob(job.ID, ReenqueueOpts{}), ErrAccountableCompactRerun)
+	_, _, err = db.EnqueueRerunJob(t.Context(), job.ID, EnqueueOpts{RepoID: repo.ID, GitRef: "compact", Agent: "test", JobType: JobTypeCompact, Prompt: "compact source snapshot"}, uuid.Nil(), nil)
+	require.ErrorIs(t, err, ErrAccountableCompactRerun)
 	after, err := db.GetReviewByJobID(job.ID)
 	require.NoError(t, err)
 	afterJob, err := db.GetJobByID(job.ID)
@@ -64,10 +64,15 @@ func TestOrdinaryReviewWithCompactPromptStillReruns(t *testing.T) {
 	_, err = db.ClaimJob("worker")
 	require.NoError(t, err)
 	require.NoError(t, db.CompleteJobResult(job.ID, "test", ReviewCompletion{StructuredOutput: jsontext.Value(`{"schema_version":3,"summary":"Historical custom content","verdict":"pass","findings":[]}`)}))
-	require.NoError(t, db.ReenqueueJob(job.ID, ReenqueueOpts{}))
-	updated, err := db.GetJobByID(job.ID)
+	rerun, replayed, err := db.EnqueueRerunJob(t.Context(), job.ID, EnqueueOpts{RepoID: repo.ID, GitRef: "subject", Agent: "test", JobType: JobTypeReview}, uuid.Nil(), nil)
 	require.NoError(t, err)
-	assert.Equal(t, JobStatusQueued, updated.Status)
-	_, err = db.GetReviewByJobID(job.ID)
-	require.ErrorIs(t, err, sql.ErrNoRows)
+	assert.False(t, replayed)
+	assert.NotEqual(t, job.ID, rerun.ID)
+	assert.Equal(t, JobStatusQueued, rerun.Status)
+	original, err := db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, JobStatusDone, original.Status)
+	review, err := db.GetReviewByJobID(job.ID)
+	require.NoError(t, err)
+	assert.False(t, review.Closed)
 }

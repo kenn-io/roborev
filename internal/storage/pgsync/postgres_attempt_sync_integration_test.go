@@ -36,7 +36,7 @@ func importedAttemptNodes(t *testing.T) (*integrationEnv, testNode, testNode, in
 
 func startImportedAttempt(t *testing.T, node testNode, id int64, prompt string) {
 	t.Helper()
-	require.NoError(t, node.DB.ReenqueueJob(id, storage.ReenqueueOpts{}))
+	simulateLegacyInPlaceRerun(t, node.DB, id, "")
 	job, err := node.DB.ClaimJob("attempt-worker")
 	require.NoError(t, err)
 	require.NotNil(t, job)

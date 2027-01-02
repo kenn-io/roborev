@@ -8,6 +8,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1333,34 +1334,57 @@ func TestCancelJob(t *testing.T) {
 	})
 }
 
-func TestReenqueueJob(t *testing.T) {
+func TestEnqueueRerunJob(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
+
+	cloneOpts := func(job *ReviewJob) EnqueueOpts {
+		return EnqueueOpts{
+			RepoID:            job.RepoID,
+			CommitID:          job.CommitIDValue(),
+			GitRef:            job.GitRef,
+			Agent:             job.Agent,
+			Model:             job.Model,
+			Provider:          job.Provider,
+			RequestedModel:    job.RequestedModel,
+			RequestedProvider: job.RequestedProvider,
+			Reasoning:         job.Reasoning,
+			ReviewType:        job.ReviewType,
+			JobType:           job.JobType,
+			WorktreePath:      job.WorktreePath,
+			DirtyFiles:        job.DirtyFiles,
+		}
+	}
 
 	t.Run("rerun failed job", func(t *testing.T) {
 		_, _, job := createJobChain(t, db, "/tmp/test-repo", "rerun-failed")
 		db.ClaimJob("worker-1")
 		db.FailJob(job.ID, "", "some error")
 
-		err := db.ReenqueueJob(job.ID, ReenqueueOpts{})
-		require.NoError(t, err, "ReenqueueJob failed: %v")
+		rerun, replayed, err := db.EnqueueRerunJob(t.Context(), job.ID, cloneOpts(job), uuid.Nil(), nil)
+		require.NoError(t, err)
+		assert.False(t, replayed)
+		assert.NotEqual(t, job.ID, rerun.ID)
+		assert.Equal(t, JobStatusQueued, rerun.Status)
+		assert.Empty(t, rerun.Error)
+		assert.Nil(t, rerun.StartedAt)
+		assert.Nil(t, rerun.FinishedAt)
 
-		updated, _ := db.GetJobByID(job.ID)
-		assert.Equal(t, JobStatusQueued, updated.Status)
-		assert.Empty(t, updated.Error)
-		assert.Nil(t, updated.StartedAt)
-		assert.Nil(t, updated.FinishedAt)
+		orig, err := db.GetJobByID(job.ID)
+		require.NoError(t, err)
+		assert.Equal(t, JobStatusFailed, orig.Status)
+		assert.Equal(t, "some error", orig.Error)
 	})
 
 	t.Run("rerun canceled job", func(t *testing.T) {
 		_, _, job := createJobChain(t, db, "/tmp/test-repo", "rerun-canceled")
 		db.CancelJob(job.ID)
 
-		err := db.ReenqueueJob(job.ID, ReenqueueOpts{})
-		require.NoError(t, err, "ReenqueueJob failed: %v")
-
-		updated, _ := db.GetJobByID(job.ID)
-		assert.Equal(t, JobStatusQueued, updated.Status)
+		rerun, replayed, err := db.EnqueueRerunJob(t.Context(), job.ID, cloneOpts(job), uuid.Nil(), nil)
+		require.NoError(t, err)
+		assert.False(t, replayed)
+		assert.NotEqual(t, job.ID, rerun.ID)
+		assert.Equal(t, JobStatusQueued, rerun.Status)
 	})
 
 	t.Run("rerun waits for a canceled worker to release ownership", func(t *testing.T) {
@@ -1371,7 +1395,7 @@ func TestReenqueueJob(t *testing.T) {
 		require.Equal(t, job.ID, claimed.ID)
 		require.NoError(t, isolatedDB.CancelJob(job.ID))
 
-		err = isolatedDB.ReenqueueJob(job.ID, ReenqueueOpts{})
+		_, _, err = isolatedDB.EnqueueRerunJob(t.Context(), job.ID, cloneOpts(job), uuid.Nil(), nil)
 		require.ErrorIs(t, err, sql.ErrNoRows)
 
 		_, err = isolatedDB.ExecContext(t.Context(),
@@ -1379,307 +1403,65 @@ func TestReenqueueJob(t *testing.T) {
 			job.ID,
 		)
 		require.NoError(t, err)
-		require.NoError(t, isolatedDB.ReenqueueJob(job.ID, ReenqueueOpts{}))
+		rerun, _, err := isolatedDB.EnqueueRerunJob(t.Context(), job.ID, cloneOpts(job), uuid.Nil(), nil)
+		require.NoError(t, err)
+		assert.NotEqual(t, job.ID, rerun.ID)
 	})
 
-	t.Run("rerun done job", func(t *testing.T) {
-		_, _, job := createJobChain(t, db, "/tmp/test-repo", "rerun-done")
-		// ClaimJob returns the claimed job; keep claiming until we get ours
-		var claimed *ReviewJob
-		for {
-			claimed, _ = db.ClaimJob("worker-1")
-			assert.NotNil(t, claimed)
-			if claimed.ID == job.ID {
-				break
-			}
-			// Complete other jobs to clear them
-			completeReviewFixture(db, claimed.ID, "codex", "prompt", "output")
-		}
-		completeReviewFixture(db, job.ID, "codex", "prompt", "output")
-
-		err := db.ReenqueueJob(job.ID, ReenqueueOpts{})
-		require.NoError(t, err, "ReenqueueJob failed: %v")
-
-		updated, _ := db.GetJobByID(job.ID)
-		assert.Equal(t, JobStatusQueued, updated.Status)
-	})
-
-	t.Run("rerun resets enqueue time for the new attempt", func(t *testing.T) {
-		isolatedDB := openTestDB(t)
-		_, _, job := createJobChain(t, isolatedDB, "/tmp/test-repo", "rerun-enqueue-time")
-		oldEnqueuedAt := time.Now().Add(-30 * 24 * time.Hour).UTC().Truncate(time.Second)
-		_, err := isolatedDB.ExecContext(t.Context(),
-			`UPDATE review_jobs SET status = 'done', enqueued_at = ? WHERE id = ?`,
-			oldEnqueuedAt.Format(time.RFC3339), job.ID,
-		)
-		require.NoError(t, err)
-
-		before := time.Now().Truncate(time.Second)
-		require.NoError(t, isolatedDB.ReenqueueJob(job.ID, ReenqueueOpts{}))
-		after := time.Now()
-		updated, err := isolatedDB.GetJobByID(job.ID)
-		require.NoError(t, err)
-		assert.False(t, updated.EnqueuedAt.Before(before), "enqueued_at %v is before the rerun started at %v", updated.EnqueuedAt, before)
-		assert.False(t, updated.EnqueuedAt.After(after), "enqueued_at %v is after the rerun returned at %v", updated.EnqueuedAt, after)
-
-		var storedEnqueuedAt string
-		err = isolatedDB.QueryRowContext(t.Context(),
-			`SELECT enqueued_at FROM review_jobs WHERE id = ?`, job.ID,
-		).Scan(&storedEnqueuedAt)
-		require.NoError(t, err)
-		_, err = time.Parse(time.RFC3339Nano, storedEnqueuedAt)
-		assert.NoError(t, err)
-	})
-
-	t.Run("rerun queued job fails", func(t *testing.T) {
-		_, _, job := createJobChain(t, db, "/tmp/test-repo", "rerun-queued")
-
-		err := db.ReenqueueJob(job.ID, ReenqueueOpts{})
-		require.Error(t, err)
-	})
-
-	t.Run("rerun running job fails", func(t *testing.T) {
-		_, _, job := createJobChain(t, db, "/tmp/test-repo", "rerun-running")
-		db.ClaimJob("worker-1")
-
-		err := db.ReenqueueJob(job.ID, ReenqueueOpts{})
-		require.Error(t, err)
-	})
-
-	t.Run("rerun nonexistent job fails", func(t *testing.T) {
-		err := db.ReenqueueJob(99999, ReenqueueOpts{})
-		require.Error(t, err)
-	})
-
-	t.Run("rerun updates effective model and preserves requested model", func(t *testing.T) {
-		isolatedDB := openTestDB(t)
-
-		repo := createRepo(t, isolatedDB, "/tmp/rerun-requested-model")
-		commit := createCommit(t, isolatedDB, repo.ID, "rerun-requested-model-sha")
-
-		job, err := isolatedDB.EnqueueJob(EnqueueOpts{
-			RepoID:            repo.ID,
-			CommitID:          commit.ID,
-			GitRef:            "rerun-requested-model-sha",
-			Agent:             "opencode",
-			Model:             "minimax-m2.5-free",
-			RequestedModel:    "minimax-m2.5-free",
-			RequestedProvider: "anthropic",
-			Provider:          "anthropic",
-		})
-		require.NoError(t, err)
-
-		claimed, err := isolatedDB.ClaimJob("worker-1")
-		require.NoError(t, err)
-		require.NotNil(t, claimed)
-		assert.Equal(t, job.ID, claimed.ID)
-		require.NoError(t, completeReviewFixture(isolatedDB, job.ID, "opencode", "prompt", "output"))
-
-		err = isolatedDB.ReenqueueJob(job.ID, ReenqueueOpts{Model: "openai/gpt-5", Provider: "openai"})
-		require.NoError(t, err)
-
-		updated, err := isolatedDB.GetJobByID(job.ID)
-		require.NoError(t, err)
-		assert.Equal(t, JobStatusQueued, updated.Status)
-		assert.Equal(t, "openai/gpt-5", updated.Model)
-		assert.Equal(t, "openai", updated.Provider)
-		assert.Equal(t, "minimax-m2.5-free", updated.RequestedModel)
-		assert.Equal(t, "anthropic", updated.RequestedProvider)
-	})
-
-	t.Run("rerun restores empty non-nullable experiment plan fields", func(t *testing.T) {
-		isolatedDB := openTestDB(t)
-
-		_, _, job := createJobChain(
-			t, isolatedDB, "/tmp/rerun-empty-plan", "rerun-empty-plan",
-		)
-		claimed, err := isolatedDB.ClaimJob("worker-empty-plan")
-		require.NoError(t, err)
-		require.NotNil(t, claimed)
-		require.Equal(t, job.ID, claimed.ID)
-		require.NoError(t, completeReviewFixture(isolatedDB, job.ID, "codex", "prompt", "output"))
-
-		err = isolatedDB.ReenqueueJob(job.ID, ReenqueueOpts{
-			Agent: "codex", Reasoning: "high", RestorePlan: true,
-		})
-		require.NoError(t, err)
-
-		updated, err := isolatedDB.GetJobByID(job.ID)
-		require.NoError(t, err)
-		assert.Equal(t, JobStatusQueued, updated.Status)
-		assert.Equal(t, "high", updated.Reasoning)
-		assert.Empty(t, updated.ReviewType)
-		assert.Empty(t, updated.MinSeverity)
-		assert.Empty(t, updated.BackupAgent)
-		assert.Empty(t, updated.BackupModel)
-	})
-
-	t.Run("rerun preserves worktree_path", func(t *testing.T) {
-		isolatedDB := openTestDB(t)
-
-		repo := createRepo(t, isolatedDB, "/tmp/wt-preserve-repo")
-		commit := createCommit(t, isolatedDB, repo.ID, "wt-preserve-sha")
-
-		job, err := isolatedDB.EnqueueJob(EnqueueOpts{
-			RepoID:       repo.ID,
-			CommitID:     commit.ID,
-			GitRef:       "wt-preserve-sha",
-			Agent:        "test",
-			WorktreePath: "/tmp/wt/feature-branch",
-		})
-		require.NoError(t, err)
-
-		claimed, err := isolatedDB.ClaimJob("worker-1")
-		require.NoError(t, err)
-		require.NotNil(t, claimed)
-		assert.Equal(t, job.ID, claimed.ID)
-
-		err = completeReviewFixture(isolatedDB, job.ID, "test", "prompt", "output")
-		require.NoError(t, err)
-
-		err = isolatedDB.ReenqueueJob(job.ID, ReenqueueOpts{})
-		require.NoError(t, err)
-
-		updated, err := isolatedDB.GetJobByID(job.ID)
-		require.NoError(t, err)
-		assert.Equal(t, JobStatusQueued, updated.Status)
-		assert.Equal(t, "/tmp/wt/feature-branch", updated.WorktreePath)
-	})
-
-	t.Run("rerun done job and complete again", func(t *testing.T) {
-		// Use isolated database to avoid interference from other subtests
+	t.Run("rerun done job and complete again closes old review", func(t *testing.T) {
 		isolatedDB := openTestDB(t)
 
 		_, _, job := createJobChain(t, isolatedDB, "/tmp/isolated-repo", "rerun-complete-cycle")
 
-		// First completion cycle
 		claimed, _ := isolatedDB.ClaimJob("worker-1")
-		assert.False(t, claimed == nil || claimed.ID != job.ID)
-		err := completeReviewFixture(isolatedDB, job.ID, "codex", "first prompt", "first output")
-		require.NoError(t, err, "First CompleteJob failed: %v")
+		require.NotNil(t, claimed)
+		require.Equal(t, job.ID, claimed.ID)
+		require.NoError(t, completeReviewFixture(isolatedDB, job.ID, "codex", "first prompt", "first output"))
 
-		// Verify first review exists
 		review1, err := isolatedDB.GetReviewByJobID(job.ID)
-		require.NoError(t, err, "GetReviewByJobID failed after first complete: %v")
-
+		require.NoError(t, err)
 		assert.Contains(t, review1.Output, "first output")
+		assert.False(t, review1.Closed)
 
-		// Re-enqueue the done job
-		err = isolatedDB.ReenqueueJob(job.ID, ReenqueueOpts{})
-		require.NoError(t, err, "ReenqueueJob failed: %v")
+		rerun, replayed, err := isolatedDB.EnqueueRerunJob(t.Context(), job.ID, cloneOpts(job), uuid.Nil(), nil)
+		require.NoError(t, err)
+		assert.False(t, replayed)
+		assert.NotEqual(t, job.ID, rerun.ID)
 
-		// Verify review was deleted
-		_, err = isolatedDB.GetReviewByJobID(job.ID)
-		require.Error(t, err, "Expected GetReviewByJobID to fail after re-enqueue (review should be deleted)")
+		// Original review stays readable and open while rerun waits.
+		stillOpen, err := isolatedDB.GetReviewByJobID(job.ID)
+		require.NoError(t, err)
+		assert.False(t, stillOpen.Closed)
 
-		// Second completion cycle
-		claimed, _ = isolatedDB.ClaimJob("worker-1")
-		assert.False(t, claimed == nil || claimed.ID != job.ID)
-		err = completeReviewFixture(isolatedDB, job.ID, "codex", "second prompt", "second output")
-		require.NoError(t, err, "Second CompleteJob failed: %v")
+		claimed2, err := isolatedDB.ClaimJob("worker-1")
+		require.NoError(t, err)
+		require.NotNil(t, claimed2)
+		require.Equal(t, rerun.ID, claimed2.ID)
+		require.NoError(t, completeReviewFixture(isolatedDB, rerun.ID, "codex", "second prompt", "second output"))
 
-		// Verify second review exists with new content
-		review2, err := isolatedDB.GetReviewByJobID(job.ID)
-		require.NoError(t, err, "GetReviewByJobID failed after second complete: %v")
-
+		review2, err := isolatedDB.GetReviewByJobID(rerun.ID)
+		require.NoError(t, err)
 		assert.Contains(t, review2.Output, "second output")
+
+		closedOld, err := isolatedDB.GetReviewByJobID(job.ID)
+		require.NoError(t, err)
+		assert.True(t, closedOld.Closed)
 	})
-}
 
-func TestReenqueueJob_ClearsPrebuiltPrompt(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
+	t.Run("rerun queued, running, and nonexistent jobs fail", func(t *testing.T) {
+		isolatedDB := openTestDB(t)
+		_, _, queued := createJobChain(t, isolatedDB, "/tmp/test-repo", "rerun-queued")
+		_, _, err := isolatedDB.EnqueueRerunJob(t.Context(), queued.ID, cloneOpts(queued), uuid.Nil(), nil)
+		require.ErrorIs(t, err, sql.ErrNoRows)
 
-	repo := createRepo(t, db, "/tmp/rerun-prebuilt")
-	commit := createCommit(t, db, repo.ID, "rerun-prebuilt-sha")
+		_, err = isolatedDB.ClaimJob("worker-1")
+		require.NoError(t, err)
+		_, _, err = isolatedDB.EnqueueRerunJob(t.Context(), queued.ID, cloneOpts(queued), uuid.Nil(), nil)
+		require.ErrorIs(t, err, sql.ErrNoRows)
 
-	job, err := db.EnqueueJob(EnqueueOpts{
-		RepoID:         repo.ID,
-		CommitID:       commit.ID,
-		GitRef:         "base..rerun-prebuilt-sha",
-		Agent:          "test",
-		Prompt:         "prebuilt review prompt with discussion context",
-		PromptPrebuilt: true,
-		JobType:        JobTypeRange,
+		_, _, err = isolatedDB.EnqueueRerunJob(t.Context(), 99999, cloneOpts(queued), uuid.Nil(), nil)
+		require.ErrorIs(t, err, sql.ErrNoRows)
 	})
-	require.NoError(t, err)
-	assert.True(t, job.PromptPrebuilt)
-	assert.Equal(t, "prebuilt review prompt with discussion context", job.Prompt)
-
-	claimed, err := db.ClaimJob("worker-1")
-	require.NoError(t, err)
-	require.Equal(t, job.ID, claimed.ID)
-	require.NoError(t, completeReviewFixture(db, job.ID, "test", job.Prompt, "review output"))
-
-	err = db.ReenqueueJob(job.ID, ReenqueueOpts{})
-	require.NoError(t, err)
-
-	updated, err := db.GetJobByID(job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, JobStatusQueued, updated.Status)
-	assert.False(t, updated.PromptPrebuilt, "rerun should clear prompt_prebuilt")
-	assert.Empty(t, updated.Prompt, "rerun should clear stored prompt")
-}
-
-func TestReenqueueJob_PreservesDirtyFiles(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-
-	repo := createRepo(t, db, "/tmp/rerun-dirty-files")
-	job, err := db.EnqueueJob(EnqueueOpts{
-		RepoID:     repo.ID,
-		GitRef:     "dirty",
-		Agent:      "test",
-		JobType:    JobTypeDirty,
-		DirtyFiles: []string{"frontend/package-lock.json"},
-	})
-	require.NoError(t, err)
-
-	claimed, err := db.ClaimJob("worker-1")
-	require.NoError(t, err)
-	require.Equal(t, job.ID, claimed.ID)
-	require.NoError(t, completeReviewFixture(db, job.ID, "test", "prompt", "review output"))
-
-	err = db.ReenqueueJob(job.ID, ReenqueueOpts{})
-	require.NoError(t, err)
-
-	reclaimed, err := db.ClaimJob("worker-2")
-	require.NoError(t, err)
-	require.Equal(t, job.ID, reclaimed.ID)
-	assert.Equal(t, []string{"frontend/package-lock.json"}, reclaimed.DirtyFiles)
-	assert.Nil(t, reclaimed.DiffContent)
-	assert.False(t, reclaimed.PromptPrebuilt)
-}
-
-func TestReenqueueJob_PreservesTaskPrompt(t *testing.T) {
-	t.Parallel()
-	db := openTestDB(t)
-
-	repo := createRepo(t, db, "/tmp/rerun-task")
-	taskPrompt := "analyze the codebase for unused exports"
-
-	job, err := db.EnqueueJob(EnqueueOpts{
-		RepoID:  repo.ID,
-		GitRef:  "prompt",
-		Agent:   "test",
-		Prompt:  taskPrompt,
-		JobType: JobTypeTask,
-	})
-	require.NoError(t, err)
-	assert.Equal(t, taskPrompt, job.Prompt)
-
-	claimed, err := db.ClaimJob("worker-1")
-	require.NoError(t, err)
-	require.Equal(t, job.ID, claimed.ID)
-	require.NoError(t, completeReviewFixture(db, job.ID, "test", taskPrompt, "task output"))
-
-	err = db.ReenqueueJob(job.ID, ReenqueueOpts{})
-	require.NoError(t, err)
-
-	updated, err := db.GetJobByID(job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, JobStatusQueued, updated.Status)
-	assert.Equal(t, taskPrompt, updated.Prompt, "rerun should preserve task prompt")
 }
 
 func TestEnqueueJobWithPatchID(t *testing.T) {
@@ -1815,17 +1597,12 @@ func TestSaveJobSessionID_StaleWorkerIgnored(t *testing.T) {
 	require.NoError(t, err, "GetJobByID after worker-A save: %v", err)
 	assert.Equal(t, "session-A", j.SessionID)
 
-	err = db.CancelJob(job.ID)
-	require.NoError(t, err, "CancelJob: %v", err)
-	released, err := db.ReleaseCanceledJob(job.ID, "worker-A")
-	require.NoError(t, err, "ReleaseCanceledJob: %v", err)
-	require.True(t, released)
-
-	err = db.ReenqueueJob(job.ID, ReenqueueOpts{})
-	require.NoError(t, err, "ReenqueueJob: %v", err)
+	retried, err := db.RetryJob(job.ID, "worker-A", 3, 0)
+	require.NoError(t, err, "RetryJob: %v", err)
+	require.True(t, retried)
 
 	j, err = db.GetJobByID(job.ID)
-	require.NoError(t, err, "GetJobByID after reenqueue: %v", err)
+	require.NoError(t, err, "GetJobByID after retry: %v", err)
 	assert.Empty(t, j.SessionID)
 
 	claimJob(t, db, "worker-B")
@@ -1909,14 +1686,11 @@ func TestMarkJobAgentInvoked_StaleWorkerIgnored(t *testing.T) {
 		"MarkJobAgentInvoked (worker-A)")
 	assert.True(getJobAgentInvoked(t, db, job.ID), "owning worker sets the marker")
 
-	// Cancel + worker release + reenqueue hands the row to a new attempt and
-	// clears the marker.
-	require.NoError(t, db.CancelJob(job.ID), "CancelJob")
-	released, err := db.ReleaseCanceledJob(job.ID, "worker-A")
-	require.NoError(t, err, "ReleaseCanceledJob")
-	require.True(t, released)
-	require.NoError(t, db.ReenqueueJob(job.ID, ReenqueueOpts{}), "ReenqueueJob")
-	assert.False(getJobAgentInvoked(t, db, job.ID), "reenqueue clears the marker")
+	// Retry hands the row to a new attempt and clears the marker.
+	retried, err := db.RetryJob(job.ID, "worker-A", 3, 0)
+	require.NoError(t, err, "RetryJob")
+	require.True(t, retried)
+	assert.False(getJobAgentInvoked(t, db, job.ID), "retry clears the marker")
 
 	claimJob(t, db, "worker-B")
 
@@ -1952,7 +1726,7 @@ func TestMinSeverityNormalizesOnWrite(t *testing.T) {
 	assert.Empty(job.MinSeverity)
 }
 
-func TestReenqueueJob_AcceptsSkipped(t *testing.T) {
+func TestEnqueueRerunJob_AcceptsSkipped(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
 
@@ -1967,11 +1741,17 @@ func TestReenqueueJob_AcceptsSkipped(t *testing.T) {
 	jobID, err := res.LastInsertId()
 	require.NoError(t, err)
 
-	require.NoError(t, db.ReenqueueJob(jobID, ReenqueueOpts{}))
-
-	j, err := db.GetJobByID(jobID)
+	rerun, replayed, err := db.EnqueueRerunJob(t.Context(), jobID, EnqueueOpts{
+		RepoID: repoID, CommitID: commitID, GitRef: "feed", Agent: "codex", ReviewType: "design",
+	}, uuid.Nil(), nil)
 	require.NoError(t, err)
-	assert.Equal(t, JobStatusQueued, j.Status)
+	assert.False(t, replayed)
+	assert.NotEqual(t, jobID, rerun.ID)
+	assert.Equal(t, JobStatusQueued, rerun.Status)
+
+	orig, err := db.GetJobByID(jobID)
+	require.NoError(t, err)
+	assert.Equal(t, JobStatusSkipped, orig.Status)
 }
 
 func seedRunningClassify(t *testing.T, db *DB, path, sha, workerID string) int64 {

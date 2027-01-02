@@ -113,20 +113,25 @@ func resolveSuppliedReviewExecution(in singleAgentInputs) (resolvedSingleAgent, 
 	return result, nil
 }
 
-func suppliedReviewRerunOpts(job *storage.ReviewJob, cfg *config.Config, selectedAgent string) (storage.ReenqueueOpts, error) {
+func applySuppliedReviewRerunOpts(opts *storage.EnqueueOpts, job *storage.ReviewJob, cfg *config.Config, selectedAgent string) error {
 	if strings.TrimSpace(selectedAgent) != "" {
-		return storage.ReenqueueOpts{}, fmt.Errorf("supplied review settings cannot change agents on rerun; enqueue a new review")
+		return fmt.Errorf("supplied review settings cannot change agents on rerun; enqueue a new review")
 	}
 	snapshot, err := workerpool.ReadSuppliedReviewSnapshot(job)
 	if err != nil {
-		return storage.ReenqueueOpts{}, fmt.Errorf("decode supplied review settings: %w", err)
+		return fmt.Errorf("decode supplied review settings: %w", err)
 	}
 	plan := snapshot.Execution
 	if _, err := agent.GetPreferredOrBackupWithConfigFromConfig(nil, plan.Agent, cfg, plan.BackupAgent); err != nil {
-		return storage.ReenqueueOpts{}, err
+		return err
 	}
-	return storage.ReenqueueOpts{
-		Agent: plan.Agent, Model: plan.Model, Provider: plan.Provider, Reasoning: plan.Reasoning,
-		ReviewType: plan.ReviewType, MinSeverity: plan.MinSeverity, BackupAgent: plan.BackupAgent, BackupModel: plan.BackupModel, RestorePlan: true,
-	}, nil
+	opts.Agent = plan.Agent
+	opts.Model = plan.Model
+	opts.Provider = plan.Provider
+	opts.Reasoning = plan.Reasoning
+	opts.ReviewType = plan.ReviewType
+	opts.MinSeverity = plan.MinSeverity
+	opts.BackupAgent = plan.BackupAgent
+	opts.BackupModel = plan.BackupModel
+	return nil
 }

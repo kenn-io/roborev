@@ -359,9 +359,17 @@ func TestReenqueueClearsSyncedAtForSameSecondRerun(t *testing.T) {
 	assert.NotContains(pending(), job.ID,
 		"a fully-synced row (updated_at == synced_at) is not pending")
 
-	// Rerun clears the prior attempt's cost metadata, and with it synced_at.
-	require.NoError(t, h.db.ReenqueueJob(job.ID, storage.ReenqueueOpts{}))
-	assert.False(storagetest.GetJobAgentInvoked(t, h.db, job.ID), "rerun clears the agent-ran marker")
+	// Retry clears the prior attempt's cost metadata, and with it synced_at.
+	// Simulate an attempt that had no review (failed before retry) or a legacy
+	// reset by clearing the prior review row before completing attempt 2.
+	_, err = h.db.ExecContext(t.Context(), `DELETE FROM reviews WHERE job_id = ?`, job.ID)
+	require.NoError(t, err)
+	_, err = h.db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'running', worker_id = 'worker' WHERE id = ?`, job.ID)
+	require.NoError(t, err)
+	retried, err := h.db.RetryJob(job.ID, "worker", 3, 0)
+	require.NoError(t, err)
+	require.True(t, retried)
+	assert.False(storagetest.GetJobAgentInvoked(t, h.db, job.ID), "retry clears the agent-ran marker")
 
 	// Attempt 2 completes unpriced, in the same second as the prior sync mark.
 	claimed, err := h.db.ClaimJob("worker")

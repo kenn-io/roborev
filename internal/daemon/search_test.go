@@ -575,7 +575,7 @@ func TestSearchLifecycleSerializesOverlappingStartAndStop(t *testing.T) {
 	assert.Equal(t, 1, startedCount, "search must not start after shutdown")
 }
 
-func TestRerunWakesSearchReconcilerToDropTheDeletedReview(t *testing.T) {
+func TestRerunLeavesExistingReviewInSearchIndex(t *testing.T) {
 	server, db, tmpDir := newTestServer(t)
 	reconciler := newRecordingSearchReconciler()
 	server.searchReconciler = reconciler
@@ -593,8 +593,7 @@ func TestRerunWakesSearchReconcilerToDropTheDeletedReview(t *testing.T) {
 	w := serve(server, testutil.MakeJSONRequest(t, http.MethodPost, "/api/job/rerun", daemonapi.RerunJobRequest{JobID: job.ID}))
 
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	require.Len(t, reconciler.jobs, 1)
-	assert.Equal(t, job.ID, <-reconciler.jobs)
+	assert.Empty(t, reconciler.jobs, "rerun creates a new job without deleting the original review")
 	assert.Empty(t, reconciler.changes)
 }
 

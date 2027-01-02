@@ -720,10 +720,76 @@ func TestHandleCtrlRerunJob(t *testing.T) {
 	updated, resp, cmd := m.handleCtrlRerunJob(params)
 	require.True(t, resp.OK, "expected OK, got error: %s", resp.Error)
 	assert.NotNil(t, cmd, "expected non-nil cmd for rerun")
-	assert.Equal(t, storage.JobStatusQueued, updated.jobs[0].Status)
+	assert.Equal(t, storage.JobStatusFailed, updated.jobs[0].Status,
+		"source row stays intact while rerun creates a new job")
+	assert.True(t, updated.panelRerunInFlight[8])
 }
 
-func TestHandleCtrlRerunJob_ClearsClosedAndVerdict(t *testing.T) {
+func TestHandleControlMsg_RerunJobReturnsNewJobID(t *testing.T) {
+	t.Parallel()
+	t.Run("success includes new job_id", func(t *testing.T) {
+		t.Parallel()
+		_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "/api/job/rerun", r.URL.Path)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"success": true,
+				"job_id":  99,
+			})
+		})
+		m.jobs = []storage.ReviewJob{
+			makeJob(8, withStatus(storage.JobStatusDone)),
+		}
+
+		params, err := json.Marshal(map[string]int64{"job_id": 8})
+		require.NoError(t, err)
+		respCh := make(chan controlResponse, 1)
+		updated, cmd := m.handleControlMsg(controlMsg{
+			req:    controlRequest{Command: "rerun-job", Params: params},
+			respCh: respCh,
+		})
+		require.NotNil(t, cmd)
+		select {
+		case resp := <-respCh:
+			t.Fatalf("expected async reply after daemon responds, got immediate %+v", resp)
+		default:
+		}
+
+		resultMsg := cmd()
+		final, _ := updated.(model).Update(resultMsg)
+		_ = final
+		resp := <-respCh
+		require.True(t, resp.OK, "expected OK, got error: %s", resp.Error)
+		data, ok := resp.Data.(map[string]any)
+		require.True(t, ok, "expected map data, got %T", resp.Data)
+		assert.Equal(t, int64(99), data["job_id"])
+	})
+
+	t.Run("daemon error replies with error", func(t *testing.T) {
+		t.Parallel()
+		_, m := mockServerModel(t, func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "job not rerunnable", http.StatusBadRequest)
+		})
+		m.jobs = []storage.ReviewJob{
+			makeJob(8, withStatus(storage.JobStatusDone)),
+		}
+
+		params, err := json.Marshal(map[string]int64{"job_id": 8})
+		require.NoError(t, err)
+		respCh := make(chan controlResponse, 1)
+		updated, cmd := m.handleControlMsg(controlMsg{
+			req:    controlRequest{Command: "rerun-job", Params: params},
+			respCh: respCh,
+		})
+		require.NotNil(t, cmd)
+		_, _ = updated.(model).Update(cmd())
+		resp := <-respCh
+		assert.False(t, resp.OK)
+		assert.NotEmpty(t, resp.Error)
+	})
+}
+
+func TestHandleCtrlRerunJob_LeavesClosedAndVerdictIntact(t *testing.T) {
 	t.Parallel()
 	verdict := "FAIL"
 	m := newModel(testEndpoint, withExternalIODisabled())
@@ -739,16 +805,14 @@ func TestHandleCtrlRerunJob_ClearsClosedAndVerdict(t *testing.T) {
 	m.selectedJobID = 8
 
 	params, _ := json.Marshal(map[string]int64{"job_id": 8})
-	updated, resp, _ := m.handleCtrlRerunJob(params)
+	updated, resp, cmd := m.handleCtrlRerunJob(params)
 	require.True(t, resp.OK, "expected OK, got error: %s", resp.Error)
-	assert.Equal(t, storage.JobStatusQueued, updated.jobs[0].Status)
-	assert.Nil(t, updated.jobs[0].Closed,
-		"Closed should be cleared on rerun")
-	assert.Nil(t, updated.jobs[0].Verdict,
-		"Verdict should be cleared on rerun")
-	// Job should now be visible under hideClosed
-	assert.True(t, updated.isJobVisible(updated.jobs[0]),
-		"rerun job should be visible with hideClosed")
+	require.NotNil(t, cmd)
+	assert.Equal(t, storage.JobStatusDone, updated.jobs[0].Status)
+	require.NotNil(t, updated.jobs[0].Closed, "Closed should stay intact on the original job")
+	assert.True(t, *updated.jobs[0].Closed)
+	require.NotNil(t, updated.jobs[0].Verdict, "Verdict should stay intact on the original job")
+	assert.Equal(t, "FAIL", *updated.jobs[0].Verdict)
 }
 
 func TestHandleCtrlRerunJob_WrongStatus(t *testing.T) {
@@ -763,7 +827,7 @@ func TestHandleCtrlRerunJob_WrongStatus(t *testing.T) {
 	require.False(t, resp.OK, "expected error for non-rerunnable job")
 }
 
-func TestHandleRerunKey_ClearsClosedAndVerdict(t *testing.T) {
+func TestHandleRerunKey_LeavesClosedAndVerdictIntact(t *testing.T) {
 	t.Parallel()
 	verdict := "FAIL"
 	m := newModel(testEndpoint, withExternalIODisabled())
@@ -779,15 +843,14 @@ func TestHandleRerunKey_ClearsClosedAndVerdict(t *testing.T) {
 	m.selectedIdx = 0
 	m.selectedJobID = 10
 
-	result, _ := m.handleRerunKey()
+	result, cmd := m.handleRerunKey()
 	updated := result.(model)
-	assert.Equal(t, storage.JobStatusQueued, updated.jobs[0].Status)
-	assert.Nil(t, updated.jobs[0].Closed,
-		"Closed should be cleared on rerun")
-	assert.Nil(t, updated.jobs[0].Verdict,
-		"Verdict should be cleared on rerun")
-	assert.True(t, updated.isJobVisible(updated.jobs[0]),
-		"rerun job should be visible with hideClosed")
+	require.NotNil(t, cmd)
+	assert.Equal(t, storage.JobStatusDone, updated.jobs[0].Status)
+	require.NotNil(t, updated.jobs[0].Closed, "Closed should stay intact on the original job")
+	assert.True(t, *updated.jobs[0].Closed)
+	require.NotNil(t, updated.jobs[0].Verdict, "Verdict should stay intact on the original job")
+	assert.Equal(t, "FAIL", *updated.jobs[0].Verdict)
 }
 
 // A skipped job had nothing to review. It has no review to close, so the
@@ -802,9 +865,12 @@ func TestSkippedJobHiddenAndRerunnable(t *testing.T) {
 	m.selectedJobID = 11
 	assert.False(t, m.isJobVisible(m.jobs[0]), "skipped jobs have no review to resolve")
 
-	result, _ := m.handleRerunKey()
-
-	assert.Equal(t, storage.JobStatusQueued, result.(model).jobs[0].Status)
+	result, cmd := m.handleRerunKey()
+	updated := result.(model)
+	require.NotNil(t, cmd, "skipped jobs can be rerun")
+	assert.Equal(t, storage.JobStatusSkipped, updated.jobs[0].Status,
+		"source row remains skipped while the rerun creates a new job")
+	assert.True(t, updated.panelRerunInFlight[11])
 }
 
 func TestRerunResultMsg_RestoresClosedOnFailure(t *testing.T) {

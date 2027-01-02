@@ -103,8 +103,10 @@ func TestEnqueueReviewPromptExecutesFrozenRevision(t *testing.T) {
 						`SELECT id FROM review_jobs WHERE uuid = ?`, exported.UUID).Scan(&job.ID))
 				}
 				if (kind == "rerun" || kind == "imported rerun") && run == 1 {
-					_, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: job.ID}})
+					rerunOut, err := server.humaRerunJob(t.Context(), &daemonapi.RerunJobInput{Body: daemonapi.RerunJobRequest{JobID: job.ID}})
 					require.NoError(t, err)
+					require.NotEqual(t, job.ID, rerunOut.Body.JobID)
+					job.ID = rerunOut.Body.JobID
 				}
 				claimed, err := db.ClaimJob(jobtest.TestWorkerID)
 				require.NoError(t, err)

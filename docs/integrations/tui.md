@@ -72,9 +72,11 @@ branch.
 | `q` | Quit |
 
 Choosing another agent with `R` uses its configured model and provider defaults
-instead of the original request's explicit overrides. The job keeps the original
-request for reference. The rerun reuses the job and replaces its previous
-review.
+instead of the original request's explicit overrides. Every rerun creates a new
+job entry with its own ID and keeps the original job, review, and request intact
+as history. When the new run succeeds, roborev closes the previous open review
+and adds a note pointing to the new job (if the old review was already closed,
+it only adds the note).
 
 Panel reviews appear as one synthesis parent row by default. The parent row
 shows live progress while member reviewers run and a compact member summary
@@ -545,7 +547,7 @@ identity. External tools can read this file to discover running TUI instances.
 | `set-view` | Return to the `queue` view |
 | `close-review` | Toggle closed state for a job |
 | `cancel-job` | Cancel a running or queued job |
-| `rerun-job` | Rerun a completed, failed, or canceled job with its stored agent |
+| `rerun-job` | Rerun a completed, failed, or canceled job with its stored agent; returns `job_id` for the new job |
 | `quit` | Terminate the TUI (works even with `--no-quit`) |
 
 ### Protocol
@@ -559,7 +561,12 @@ Send a request as a single JSON line:
 ```
 
 The control socket's `rerun-job` command does not accept an agent override. It
-uses the same default rerun path as lowercase `r`.
+uses the same default rerun path as lowercase `r` and returns the new job's ID
+in `data.job_id`:
+
+```json
+{"ok": true, "data": {"job_id": 43}}
+```
 
 Responses include an `ok` field, optional `error`, and optional `data`:
 

@@ -1478,18 +1478,22 @@ func TestListJobsPaginatesRerunsByEnqueueTime(t *testing.T) {
 		)
 		require.NoError(t, err)
 	}
-	require.NoError(t, db.ReenqueueJob(jobs[0].ID, storage.ReenqueueOpts{}))
+	rerun, _, err := db.EnqueueRerunJob(t.Context(), jobs[0].ID, storage.EnqueueOpts{
+		RepoID: jobs[0].RepoID, CommitID: jobs[0].CommitIDValue(), GitRef: jobs[0].GitRef, Agent: jobs[0].Agent,
+	}, uuid.Nil(), nil)
+	require.NoError(t, err)
 
 	first, err := ListJobs(db, "", "", 2, 0)
 	require.NoError(t, err)
 	require.Len(t, first, 2)
-	assert.Equal(t, jobs[0].ID, first[0].ID)
+	assert.Equal(t, rerun.ID, first[0].ID)
 	assert.Equal(t, jobs[2].ID, first[1].ID)
 
 	second, err := ListJobs(db, "", "", 2, 0, storage.WithBeforeCursor(first[1].ID))
 	require.NoError(t, err)
-	require.Len(t, second, 1)
+	require.Len(t, second, 2)
 	assert.Equal(t, jobs[1].ID, second[0].ID)
+	assert.Equal(t, jobs[0].ID, second[1].ID)
 }
 
 func TestListJobsWithoutPrompt(t *testing.T) {

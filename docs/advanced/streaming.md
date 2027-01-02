@@ -41,7 +41,7 @@ curl --unix-socket "$XDG_RUNTIME_DIR/roborev/daemon.sock" http://localhost/opena
 | `/api/queue/pause` | POST | Pause queue processing |
 | `/api/queue/unpause` | POST | Resume queue processing |
 | `/api/job/cancel` | POST | Cancel a queued or running job |
-| `/api/job/rerun` | POST | Re-enqueue a completed or failed job |
+| `/api/job/rerun` | POST | Create a new rerun job from a completed, failed, canceled, or skipped job (returns the new `job_id`; closes the old review with a note when the rerun succeeds) |
 | `/api/review/close` | POST | Close or reopen a review |
 | `/api/comment` | POST | Add a comment to a job or commit |
 

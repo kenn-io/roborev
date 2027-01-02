@@ -1521,6 +1521,9 @@ func (m model) handleRerunResultMsg(
 	// comment (tui.go) for the no-leak argument this is half of.
 	delete(m.panelRerunInFlight, msg.jobID)
 	if msg.err != nil {
+		if msg.ctrlRespCh != nil {
+			msg.ctrlRespCh <- controlResponse{Error: msg.err.Error()}
+		}
 		// Restore the optimistic mutation -- but only if there WAS one.
 		// For a panel synthesis parent the dispatchers skip
 		// the mutation entirely, so there is nothing to undo, and doing it
@@ -1585,11 +1588,18 @@ func (m model) handleRerunResultMsg(
 	// otherwise be completely silent until the new run's rows arrive on the
 	// next refresh.
 	if msg.spawnsNewRun {
-		m.setFlash(
-			fmt.Sprintf("Panel rerun queued for job #%d -- a new run will appear shortly", msg.jobID),
-			3*time.Second, m.currentView,
-		)
-		return m, nil
+		if msg.ctrlRespCh != nil {
+			msg.ctrlRespCh <- controlResponse{
+				OK:   true,
+				Data: map[string]any{"job_id": msg.newJobID},
+			}
+		}
+		flash := fmt.Sprintf("Rerun queued for job #%d -- a new run will appear shortly", msg.jobID)
+		if msg.newJobID > 0 {
+			flash = fmt.Sprintf("Rerun queued as job #%d", msg.newJobID)
+		}
+		m.setFlash(flash, 3*time.Second, m.currentView)
+		return m, m.fetchJobs()
 	}
 	if msg.agent != "" {
 		m.mutateJob(msg.jobID, func(job *storage.ReviewJob) {

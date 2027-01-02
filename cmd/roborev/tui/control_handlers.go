@@ -43,7 +43,11 @@ func (m model) handleControlMsg(msg controlMsg) (tea.Model, tea.Cmd) {
 	case "cancel-job":
 		m, resp, cmd = m.handleCtrlCancelJob(msg.req.Params)
 	case "rerun-job":
-		m, resp, cmd = m.handleCtrlRerunJob(msg.req.Params)
+		var async bool
+		m, resp, cmd, async = m.handleCtrlRerunJobWithReply(msg.req.Params, msg.respCh)
+		if async {
+			return m, cmd
+		}
 	case "quit":
 		cmd = tea.Quit
 		resp = controlResponse{OK: true}
@@ -523,43 +527,49 @@ func (m model) handleCtrlCancelJob(
 func (m model) handleCtrlRerunJob(
 	raw jsontext.Value,
 ) (model, controlResponse, tea.Cmd) {
+	m, resp, cmd, _ := m.handleCtrlRerunJobWithReply(raw, nil)
+	return m, resp, cmd
+}
+
+func (m model) handleCtrlRerunJobWithReply(
+	raw jsontext.Value, respCh chan<- controlResponse,
+) (model, controlResponse, tea.Cmd, bool) {
 	var params struct {
 		JobID int64 `json:"job_id"`
 	}
 	if err := json.Unmarshal(raw, &params); err != nil {
 		return m, controlResponse{
 			Error: "invalid params: " + err.Error(),
-		}, nil
+		}, nil, false
 	}
 	job, errResp := m.controlTargetJob(params.JobID)
 	if errResp != nil {
-		return m, *errResp, nil
+		return m, *errResp, nil, false
 	}
 
 	if job.Status != storage.JobStatusDone &&
 		job.Status != storage.JobStatusFailed &&
-		job.Status != storage.JobStatusCanceled {
+		job.Status != storage.JobStatusCanceled &&
+		job.Status != storage.JobStatusSkipped {
 		return m, controlResponse{
 			Error: fmt.Sprintf(
-				"job %d is %s, can only rerun done/failed/canceled jobs",
+				"job %d is %s, can only rerun done/failed/canceled/skipped jobs",
 				params.JobID, job.Status,
 			),
-		}, nil
+		}, nil, false
 	}
 
-	// Same suppression as the keyboard path: a synthesis
-	// parent's row stays terminal while its rerun is in flight, so the
-	// status check above cannot stop a second request from spawning a
-	// second full panel run. An explicit error, rather than a silent
-	// success, so a scripted caller can tell the two apart.
-	if job.IsSynthesisJob() && m.panelRerunInFlight[job.ID] {
+	// Same suppression as the keyboard path: every rerun leaves the source row
+	// terminal while its request is in flight, so reject duplicate dispatches
+	// until the first request completes.
+	if m.panelRerunInFlight[job.ID] {
 		return m, controlResponse{
 			Error: fmt.Sprintf(
-				"panel rerun already in flight for job %d", job.ID,
+				"rerun already in flight for job %d", job.ID,
 			),
-		}, nil
+		}, nil, false
 	}
 
-	cmd := m.startRerun(job, "")
-	return m, controlResponse{OK: true}, cmd
+	cmd := m.startRerunWithReply(job, "", respCh)
+	return m, controlResponse{OK: true}, cmd, respCh != nil
 }

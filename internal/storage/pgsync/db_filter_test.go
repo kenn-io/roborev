@@ -112,7 +112,7 @@ func TestListJobsClosedFlagUpkeep(t *testing.T) {
 				}, 1},
 				{"reopen", func() error { return db.MarkReviewClosedByJobID(job.ID, false) }, 0},
 				{"close", func() error { return db.MarkReviewClosedByJobID(job.ID, true) }, 1},
-				{"rerun", func() error { return db.ReenqueueJob(job.ID, storage.ReenqueueOpts{}) }, 0},
+				{"legacy in-place rerun", func() error { simulateLegacyInPlaceRerun(t, db, job.ID, ""); return nil }, 0},
 			} {
 				t.Run(operation.name, func(t *testing.T) {
 					require.NoError(t, operation.apply())

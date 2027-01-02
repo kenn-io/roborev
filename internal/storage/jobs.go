@@ -1342,7 +1342,8 @@ func (db *DB) BackfillJobTokenUsageIfCurrent(w TokenUsageWrite) (bool, error) {
 // Only updates if job is still in 'running' state (respects cancellation).
 // Review jobs require a JSON document. Prefixes are applied only when rendering.
 func (db *DB) CompleteJob(jobID int64, agent, output string) error {
-	return db.completeJob(context.Background(), jobID, agent, ReviewCompletion{Output: output}, nil)
+	_, err := db.completeJob(context.Background(), jobID, agent, ReviewCompletion{Output: output}, nil)
+	return err
 }
 
 // ReviewCompletion is the canonical result persisted for one completed review.
@@ -1361,7 +1362,20 @@ func (db *DB) CompleteJobResult(
 	agent string,
 	result ReviewCompletion,
 ) error {
-	return db.completeJob(context.Background(), jobID, agent, result, nil)
+	_, err := db.completeJob(context.Background(), jobID, agent, result, nil)
+	return err
+}
+
+// CompleteJobResultWithSuperseded marks a job done, stores its review, and
+// closes any open review superseded by this rerun. It returns the job ID of
+// the superseded review that transitioned from open to closed, or 0 if none.
+func (db *DB) CompleteJobResultWithSuperseded(
+	ctx context.Context,
+	jobID int64,
+	agent string,
+	result ReviewCompletion,
+) (int64, error) {
+	return db.completeJob(ctx, jobID, agent, result, nil)
 }
 
 // CompactSourceIdentity binds a source job to the review version reconciled by compact.
@@ -1387,7 +1401,8 @@ func StructuredOutputDigest(value any) (string, error) {
 // CompleteCompactJobResult commits the result and matching open source closures
 // together. A canceled job remains unchanged.
 func (db *DB) CompleteCompactJobResult(ctx context.Context, jobID int64, agent string, result ReviewCompletion, sources []CompactSourceIdentity) error {
-	return db.completeJob(ctx, jobID, agent, result, sources)
+	_, err := db.completeJob(ctx, jobID, agent, result, sources)
+	return err
 }
 
 func (db *DB) completeJob(
@@ -1396,9 +1411,9 @@ func (db *DB) completeJob(
 	agent string,
 	completion ReviewCompletion,
 	sources []CompactSourceIdentity,
-) error {
+) (int64, error) {
 	if err := ValidateStructuredOutputForWrite(completion.StructuredOutput); err != nil {
-		return err
+		return 0, err
 	}
 	// Get machine ID and generate UUIDs before starting transaction
 	// to avoid potential lock conflicts with GetMachineID's writes
@@ -1411,12 +1426,12 @@ func (db *DB) completeJob(
 	// when concurrent goroutines (workers, sync) try to upgrade from read to write.
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer conn.Close()
 
 	if err := BeginImmediate(ctx, conn); err != nil {
-		return err
+		return 0, err
 	}
 	committed := false
 	defer func() {
@@ -1435,7 +1450,7 @@ func (db *DB) completeJob(
 		completion.MinSeverity = storedThreshold
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
+		return 0, err
 	}
 
 	// Review documents are the only persisted review body. Free-form task
@@ -1447,14 +1462,14 @@ func (db *DB) completeJob(
 		}
 		doc, err := structuredreview.Decode(completion.StructuredOutput)
 		if err != nil {
-			return fmt.Errorf("review JSON document is required; Markdown records are no longer accepted: %w", err)
+			return 0, fmt.Errorf("review JSON document is required; Markdown records are no longer accepted: %w", err)
 		}
 		if doc.Legacy != nil {
-			return fmt.Errorf("new reviews cannot use the legacy document format")
+			return 0, fmt.Errorf("new reviews cannot use the legacy document format")
 		}
 		if jobType == JobTypeSynthesis {
 			if err := doc.RequireSources(len(doc.SourceLabels)); err != nil {
-				return fmt.Errorf("synthesis JSON sources are required: %w", err)
+				return 0, fmt.Errorf("synthesis JSON sources are required: %w", err)
 			}
 		}
 		if completion.Verdict == VerdictUnknown && !doc.UnableToReview() {
@@ -1473,17 +1488,17 @@ func (db *DB) completeJob(
 		WHERE id = ? AND status = 'running'
 	`, PreciseTimestampAt(finished), now, NormalizeMinSeverityForWrite(completion.MinSeverity), jobID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	// Check if we actually updated (job wasn't canceled)
 	rows, err := result.RowsAffected()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if rows == 0 {
 		// Job was canceled or in unexpected state, don't store review
-		return nil
+		return 0, nil
 	}
 
 	// Insert review with sync columns. Task and insights output is free-form
@@ -1509,36 +1524,104 @@ func (db *DB) completeJob(
 		NullString(string(completion.StructuredOutput)), reviewedFileCount, excludedFileCount,
 		reviewUUID, machineID, now)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	for _, source := range sources {
 		var raw sql.NullString
 		err := conn.QueryRowContext(ctx, `SELECT structured_output FROM reviews WHERE job_id=? AND uuid=? AND closed=0`, source.JobID, source.ReviewUUID).Scan(&raw)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && !raw.Valid) {
-			return fmt.Errorf("compact source changed or was closed; rerun roborev compact")
+			return 0, fmt.Errorf("compact source changed or was closed; rerun roborev compact")
 		}
 		if err != nil {
-			return err
+			return 0, err
 		}
 		digest, err := StructuredOutputDigest(jsontext.Value(raw.String))
 		if err != nil || digest != source.ContentDigest {
-			return fmt.Errorf("compact source changed or was closed; rerun roborev compact")
+			return 0, fmt.Errorf("compact source changed or was closed; rerun roborev compact")
 		}
 		if _, err := updateReviewClosed(ctx, conn, source.JobID, &source.ReviewUUID, true, machineID, PreciseTimestampAt(finished)); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	if err := copySourceComments(ctx, conn, jobID, machineID, sources); err != nil {
-		return err
+		return 0, err
+	}
+
+	closedSourceJobID, err := closeSupersededRerunReviewTx(ctx, conn, jobID, machineID, finished)
+	if err != nil {
+		return 0, err
 	}
 
 	_, err = conn.ExecContext(ctx, "COMMIT")
 	if err != nil {
-		return err
+		return 0, err
 	}
 	committed = true
-	return nil
+	return closedSourceJobID, nil
+}
+
+// closeSupersededRerunReviewTx walks rerun_requests backwards from a newly
+// completed rerun to the nearest ancestor that produced a finished review.
+// If that review is open, it closes it so the superseded review does not
+// double-count open work; if it was already closed, its close state and
+// comments stay untouched. Either way, it appends a note pointing to the
+// new job and stops at that ancestor so reopening an older review in a
+// multi-step chain is respected.
+func closeSupersededRerunReviewTx(
+	ctx context.Context, conn *sql.Conn, completedJobID int64,
+	machineID uuid.UUID, finished time.Time,
+) (int64, error) {
+	cur := completedJobID
+	visited := map[int64]bool{completedJobID: true}
+	for {
+		var sourceID int64
+		err := conn.QueryRowContext(ctx, `
+			SELECT source_job_id
+			FROM rerun_requests
+			WHERE result_job_id = ? AND source_job_id != result_job_id
+			ORDER BY created_at ASC, request_id ASC
+			LIMIT 1
+		`, cur).Scan(&sourceID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, nil
+		}
+		if err != nil {
+			return 0, fmt.Errorf("lookup rerun source for job %d: %w", cur, err)
+		}
+		if visited[sourceID] {
+			return 0, nil
+		}
+		visited[sourceID] = true
+
+		var alreadyClosed bool
+		err = conn.QueryRowContext(ctx, `SELECT closed FROM reviews WHERE job_id = ?`, sourceID).Scan(&alreadyClosed)
+		if errors.Is(err, sql.ErrNoRows) {
+			// Source job failed/canceled/skipped without a review; keep
+			// walking back to the last finished review in the chain.
+			cur = sourceID
+			continue
+		}
+		if err != nil {
+			return 0, fmt.Errorf("lookup superseded review for job %d: %w", sourceID, err)
+		}
+
+		var closedJobID int64
+		if !alreadyClosed {
+			if _, err := updateReviewClosed(ctx, conn, sourceID, nil, true, machineID, PreciseTimestampAt(finished)); err != nil {
+				return 0, fmt.Errorf("close superseded review for job %d: %w", sourceID, err)
+			}
+			closedJobID = sourceID
+		}
+		note := fmt.Sprintf("Superseded by rerun job %d", completedJobID)
+		if _, err := conn.ExecContext(ctx, `
+			INSERT INTO responses (job_id, responder, response, source, uuid, source_machine_id, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+		`, sourceID, "roborev-rerun", note, ResponseSourceLocal, uuid.New(), machineID, finished.Format(time.RFC3339)); err != nil {
+			return 0, fmt.Errorf("record rerun note on job %d: %w", sourceID, err)
+		}
+		return closedJobID, nil
+	}
 }
 
 // copySourceComments copies the user's comments on closed compact sources to
@@ -1696,250 +1779,162 @@ func (db *DB) CancelJob(jobID int64) error {
 	return nil
 }
 
-type ReenqueueOpts struct {
-	Agent         string
-	Model         string
-	Provider      string
-	Reasoning     string
-	ReviewType    string
-	MinSeverity   string
-	BackupAgent   string
-	BackupModel   string
-	RestorePlan   bool
-	ScheduleRetry *AnalysisScheduleEntry
-}
-
 // ErrAccountableCompactRerun protects the sole saved compact result after its
 // sources may have closed and it is their only remaining actionable carrier.
 var ErrAccountableCompactRerun = errors.New("this completed compact review cannot be rerun; run roborev compact again")
 
-// ReenqueueJob resets a completed, failed, or canceled job back to queued status.
-// This allows manual re-running of jobs to get a fresh review.
-// For done jobs, the existing review is deleted to avoid unique constraint violations.
-func (db *DB) ReenqueueJob(jobID int64, opts ReenqueueOpts) error {
-	_, _, err := db.ReenqueueJobWithRequest(jobID, opts, uuid.Nil())
-	return err
-}
-
-// ReenqueueJobWithRequest resets a terminal job and records a stable result for
-// requestID in the same transaction. Repeating requestID returns the original
-// result with replayed=true without resetting the active attempt again.
-func (db *DB) ReenqueueJobWithRequest(
-	jobID int64, opts ReenqueueOpts, requestID uuid.UUID,
-) (resultJobID int64, replayed bool, err error) {
-	db.Attempts.Mu.Lock()
-	defer db.Attempts.Mu.Unlock()
+// EnqueueRerunJob creates a brand-new queued job with its own UUID as a rerun
+// of a terminal source job, leaving the source job and any finished review
+// intact. Repeating requestID returns the original rerun job with replayed=true,
+// and a second rerun while a prior rerun of sourceJobID is still queued or
+// running coalesces onto the active rerun job.
+func (db *DB) EnqueueRerunJob(
+	ctx context.Context,
+	sourceJobID int64,
+	opts EnqueueOpts,
+	requestID uuid.UUID,
+	scheduleRetry *AnalysisScheduleEntry,
+) (job *ReviewJob, replayed bool, err error) {
 	machineID, err := db.GetMachineID()
 	if err != nil {
-		return 0, false, err
+		return nil, false, err
 	}
-	ctx := context.Background()
+	now := time.Now()
+
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return 0, false, err
+		return nil, false, err
 	}
 	defer conn.Close()
 
 	if err := BeginImmediate(ctx, conn); err != nil {
-		return 0, false, err
+		return nil, false, err
 	}
 	committed := false
 	defer func() {
 		if !committed {
 			if err := RollbackConn(conn); err != nil {
-				log.Printf("jobs ReenqueueJob: rollback failed: %v", err)
+				log.Printf("jobs EnqueueRerunJob: rollback failed: %v", err)
 			}
 		}
 	}()
+
 	if requestID != uuid.Nil() {
-		result, found, err := lookupRerunRequest(ctx, conn, requestID, jobID)
+		result, found, err := lookupRerunRequest(ctx, conn, requestID, sourceJobID)
 		if err != nil {
-			return 0, false, err
+			return nil, false, err
 		}
 		if found {
+			existing, err := db.getJobByIDTx(ctx, conn, result.JobID)
+			if err != nil {
+				return nil, false, err
+			}
 			if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
-				return 0, false, err
+				return nil, false, err
 			}
 			committed = true
-			return result.JobID, true, nil
+			return existing, true, nil
 		}
 	}
 
-	// A pulled terminal job can still have a displaced local agent unwinding.
-	// Keep its output and cancellation registration exclusive until cleanup.
-	if db.Attempts.Active[jobID] != nil {
-		return 0, false, sql.ErrNoRows
-	}
-	var previousEnqueuedAt, jobType, jobStatus string
-	var curAgent, curBackupAgent, curBackupModel string
-	var budgetOrigAgent, budgetOrigBackupAgent, budgetOrigBackupModel string
+	var jobType, jobStatus, workerID string
 	var hasReview bool
-	if err := conn.QueryRowContext(ctx, `SELECT j.enqueued_at, j.job_type, j.status,
-		j.agent, COALESCE(j.backup_agent, ''), COALESCE(j.backup_model, ''),
-		COALESCE(j.budget_original_agent, ''), COALESCE(j.budget_original_backup_agent, ''), COALESCE(j.budget_original_backup_model, ''),
-		EXISTS(SELECT 1 FROM reviews rv WHERE rv.job_id=j.id)
+	if err := conn.QueryRowContext(ctx, `
+		SELECT j.job_type, j.status, COALESCE(j.worker_id, ''),
+		       EXISTS(SELECT 1 FROM reviews rv WHERE rv.job_id = j.id)
 		FROM review_jobs j
-		WHERE j.id=?`, jobID).Scan(
-		&previousEnqueuedAt, &jobType, &jobStatus,
-		&curAgent, &curBackupAgent, &curBackupModel,
-		&budgetOrigAgent, &budgetOrigBackupAgent, &budgetOrigBackupModel,
-		&hasReview,
-	); err != nil {
-		return 0, false, err
+		WHERE j.id = ?
+	`, sourceJobID).Scan(&jobType, &jobStatus, &workerID, &hasReview); err != nil {
+		return nil, false, err
 	}
-	// Reject under the same transaction lock as deletion/reset, including direct
-	// storage callers.
 	if jobType == JobTypeCompact && jobStatus == string(JobStatusDone) && hasReview {
-		return 0, false, ErrAccountableCompactRerun
+		return nil, false, ErrAccountableCompactRerun
 	}
-	effectiveAgent := curAgent
-	if opts.RestorePlan || opts.Agent != "" {
-		effectiveAgent = opts.Agent
-	} else if budgetOrigAgent != "" {
-		effectiveAgent = budgetOrigAgent
-	}
-	effectiveBackupAgent, effectiveBackupModel := curBackupAgent, curBackupModel
-	if opts.RestorePlan {
-		effectiveBackupAgent, effectiveBackupModel = opts.BackupAgent, opts.BackupModel
-	} else if budgetOrigAgent != "" {
-		effectiveBackupAgent, effectiveBackupModel = budgetOrigBackupAgent, budgetOrigBackupModel
-	}
-	if err := config.ValidateModelSpec(effectiveAgent, opts.Model); err != nil {
-		return 0, false, err
-	}
-	if err := config.ValidateModelSpec(effectiveBackupAgent, effectiveBackupModel); err != nil {
-		return 0, false, err
-	}
-	// Delete any existing review for this job (for done jobs being rerun)
-	_, err = conn.ExecContext(ctx, `DELETE FROM reviews WHERE job_id = ?`, jobID)
-	if err != nil {
-		return 0, false, err
+	if !isRerunnableRowStatus(jobStatus, workerID) {
+		return nil, false, sql.ErrNoRows
 	}
 
-	now := time.Now()
-	// PostgreSQL stores microseconds. Advance beyond the stored attempt at
-	// that precision even if this machine's clock is behind its predecessor.
-	nextAttempt := now.Truncate(time.Microsecond)
-	previousAttempt := ParseSQLiteTime(previousEnqueuedAt).Truncate(time.Microsecond)
-	if !nextAttempt.After(previousAttempt) {
-		nextAttempt = previousAttempt.Add(time.Microsecond)
-	}
-	enqueuedAt := PreciseTimestampAt(nextAttempt)
-	updatedAt := now.Format(time.RFC3339)
-
-	// Preserve the archive, but do not restore an earlier attempt as this
-	// rerun's canonical review if the new execution fails without output.
-	if _, err := conn.ExecContext(ctx, `UPDATE legacy_reviews SET resolved_at = ? WHERE job_id = ? AND resolved_at IS NULL`, updatedAt, jobID); err != nil {
-		return 0, false, err
-	}
-
-	// Reset job status and replace effective execution settings with the
-	// newly resolved values for this rerun. Clear prompt_prebuilt and prompt
-	// for ordinary review jobs so they rebuild from current git/config state.
-	// A caller-supplied review prompt cannot be regenerated from the checkout.
-	// Restore its prebuilt flag from source because sync does not carry the flag.
-	// Stored-prompt jobs (task, compact, fix, insights, goal_review) keep their prompt
-	// since the worker needs it and cannot regenerate it from git.
-	//
-	// The local machine owns this new attempt, including an imported job, so
-	// its prompt and dependent reviews/comments can be uploaded.
-	// synced_at is cleared because this attempt's cost metadata is cleared: if
-	// the rerun completes unpriced in the same RFC3339 second as the prior
-	// sync, the second-precise updated_at vs synced_at comparison would compare
-	// equal and never re-push, leaving stale spend in PostgreSQL. A NULL
-	// synced_at always re-selects the row (see SaveJobTokenUsage, which clears
-	// it on the symmetric cost-write path). The other attempt resets (RetryJob,
-	// FailoverJob, ResetStaleJobs, PromoteClassifyToDesignReview) clear it for
-	// the same reason.
-	result, err := conn.ExecContext(ctx, `
-		UPDATE review_jobs
-		SET status = 'queued', budget_routing_locked = 0, enqueued_at = ?, source_machine_id = ?, worker_id = NULL, started_at = NULL, finished_at = NULL, error = NULL, retry_count = 0, session_id = NULL, session_resumed = 0, resume_source_job_uuid = NULL, token_usage = NULL, command_line = NULL, `+resetAgentInvocationSQL+`, rubric_sha256 = NULL, synced_at = NULL, owner_git_ref = NULL, owner_commit_id = NULL,
-		    agent = CASE WHEN ? THEN ? WHEN budget_original_agent != '' THEN budget_original_agent ELSE agent END,
-		    model = ?, provider = ?,
-		    reasoning = CASE WHEN ? THEN ? ELSE reasoning END,
-		    review_type = CASE WHEN ? THEN ? ELSE review_type END,
-		    min_severity = CASE WHEN ? THEN ? ELSE min_severity END,
-		    backup_agent = CASE WHEN ? THEN ? WHEN budget_original_agent != '' THEN budget_original_backup_agent ELSE backup_agent END,
-		    backup_model = CASE WHEN ? THEN ? WHEN budget_original_agent != '' THEN budget_original_backup_model ELSE backup_model END,
-		    budget_original_agent = '', budget_original_backup_agent = '', budget_original_backup_model = '',
-		    prompt_prebuilt = CASE WHEN source = ? THEN 1 ELSE 0 END,
-		    skip_reason = NULL,
-		    updated_at = ?
-		WHERE id = ?
-		  AND (
-		    status IN ('done', 'failed', 'skipped')
-		    OR (status = 'canceled' AND worker_id IS NULL)
-		  )
-	`, enqueuedAt, machineID,
-		opts.RestorePlan || opts.Agent != "", opts.Agent,
-		NullString(opts.Model), NullString(opts.Provider),
-		opts.RestorePlan, opts.Reasoning,
-		opts.RestorePlan, opts.ReviewType,
-		opts.RestorePlan, NormalizeMinSeverityForWrite(opts.MinSeverity),
-		opts.RestorePlan, opts.BackupAgent,
-		opts.RestorePlan, opts.BackupModel,
-		JobSourceReviewPrompt,
-		updatedAt, jobID)
-	if err != nil {
-		return 0, false, err
-	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return 0, false, err
-	}
-	if rows == 0 {
-		return 0, false, sql.ErrNoRows
-	}
-	if opts.ScheduleRetry != nil {
-		var repoID int64
-		if err := conn.QueryRowContext(ctx, `SELECT repo_id FROM review_jobs WHERE id = ?`, jobID).Scan(&repoID); err != nil {
-			return 0, false, err
-		}
-		entries, err := analysisScheduleRetry(ctx, conn, repoID)
+	if active, found, err := lookupActiveRerunBySource(ctx, conn, sourceJobID); err != nil {
+		return nil, false, err
+	} else if found {
+		existing, err := db.getJobByIDTx(ctx, conn, active.JobID)
 		if err != nil {
-			return 0, false, err
+			return nil, false, err
+		}
+		if requestID != uuid.Nil() {
+			if err := recordRerunRequest(ctx, conn, requestID, sourceJobID, active.JobID, nil); err != nil {
+				return nil, false, err
+			}
+		}
+		if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+			return nil, false, err
+		}
+		committed = true
+		return existing, true, nil
+	}
+
+	job, err = db.InsertJobTx(ctx, conn, opts, uuid.New(), machineID, now)
+	if err != nil {
+		return nil, false, err
+	}
+	if opts.Experiment != nil {
+		if err := InsertExperimentAssignmentTx(ctx, conn, ReviewUnitJob, *job.UUID, opts.Experiment, machineID, now); err != nil {
+			return nil, false, err
+		}
+	}
+	if scheduleRetry != nil {
+		entry := *scheduleRetry
+		entry.Job = job.ID
+		entries, err := analysisScheduleRetry(ctx, conn, job.RepoID)
+		if err != nil {
+			return nil, false, err
 		}
 		found := false
-		for _, entry := range entries {
-			if entry.Job == jobID {
+		for _, existing := range entries {
+			if existing.Job == entry.Job {
 				found = true
 				break
 			}
 		}
 		if !found {
-			entries = append(entries, *opts.ScheduleRetry)
-			if err := setAnalysisScheduleRetry(ctx, conn, repoID, entries); err != nil {
-				return 0, false, err
+			entries = append(entries, entry)
+			if err := setAnalysisScheduleRetry(ctx, conn, job.RepoID, entries); err != nil {
+				return nil, false, err
 			}
 		}
 	}
-	if _, err := conn.ExecContext(ctx, `
-		UPDATE job_content
-		SET patch = NULL,
-		    prompt = CASE WHEN (SELECT job_type FROM review_jobs WHERE id = job_content.job_id)
-		                  IN ('task', 'compact', 'fix', 'insights', 'goal_review')
-		                  OR (SELECT source FROM review_jobs WHERE id = job_content.job_id) = ?
-		             THEN prompt ELSE NULL END
-		WHERE job_id = ?`, JobSourceReviewPrompt, jobID); err != nil {
-		return 0, false, fmt.Errorf("reset job %d content: %w", jobID, err)
+	ledgerRequestID := requestID
+	if ledgerRequestID == uuid.Nil() {
+		ledgerRequestID = uuid.New()
 	}
-	if requestID != uuid.Nil() {
-		if err := recordRerunRequest(ctx, conn, requestID, jobID, jobID, nil); err != nil {
-			return 0, false, err
-		}
+	if err := recordRerunRequest(ctx, conn, ledgerRequestID, sourceJobID, job.ID, nil); err != nil {
+		return nil, false, err
 	}
 
-	_, err = conn.ExecContext(ctx, "COMMIT")
-	if err != nil {
-		return 0, false, err
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return nil, false, err
 	}
 	committed = true
-	return jobID, false, nil
+	if err := db.attachExperimentAssignments(job); err != nil {
+		return nil, false, err
+	}
+	return job, false, nil
+}
+
+func isRerunnableRowStatus(status, workerID string) bool {
+	switch JobStatus(status) {
+	case JobStatusDone, JobStatusFailed, JobStatusSkipped:
+		return true
+	case JobStatusCanceled:
+		return workerID == ""
+	default:
+		return false
+	}
 }
 
 // ReleaseCanceledJob clears ownership only after the canceled worker has
-// finished unwinding. ReenqueueJobWithRequest requires this release so an old
-// attempt cannot overlap a new attempt that reuses the same job row.
+// finished unwinding. EnqueueRerunJob requires this release so a rerun does
+// not start while the canceled attempt is still tearing down its checkout.
 func (db *DB) ReleaseCanceledJob(jobID int64, workerID string) (bool, error) {
 	result, err := db.Exec(`
 		UPDATE review_jobs
@@ -1984,6 +1979,32 @@ func lookupRerunRequest(
 		return RerunRequestResult{}, false, fmt.Errorf(
 			"rerun request %q belongs to job %d", requestID, storedSourceID,
 		)
+	}
+	return result, true, nil
+}
+
+func lookupActiveRerunBySource(
+	ctx context.Context, q interface {
+		QueryRowContext(context.Context, string, ...any) *sql.Row
+	}, sourceJobID int64,
+) (RerunRequestResult, bool, error) {
+	var result RerunRequestResult
+	err := q.QueryRowContext(ctx, `
+		SELECT rr.result_job_id, NULLIF(rr.panel_run_uuid, '')
+		FROM rerun_requests rr
+		JOIN review_jobs j ON j.id = rr.result_job_id
+		WHERE rr.source_job_id = ?
+		  AND rr.result_job_id != rr.source_job_id
+		  AND COALESCE(rr.panel_run_uuid, '') = ''
+		  AND j.status IN ('queued', 'running')
+		ORDER BY rr.created_at DESC, rr.result_job_id DESC
+		LIMIT 1
+	`, sourceJobID).Scan(&result.JobID, &result.PanelRunUUID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RerunRequestResult{}, false, nil
+	}
+	if err != nil {
+		return RerunRequestResult{}, false, err
 	}
 	return result, true, nil
 }
@@ -2035,7 +2056,7 @@ func recordRerunRequest(
 }
 
 // getJobByIDTx reads a job on the transaction's connection. It is used only to
-// return an existing idempotent panel-rerun result.
+// return an existing idempotent or coalesced rerun result.
 func (db *DB) getJobByIDTx(
 	ctx context.Context,
 	q interface {
@@ -2044,8 +2065,8 @@ func (db *DB) getJobByIDTx(
 	jobID int64,
 ) (*ReviewJob, error) {
 	var job ReviewJob
-	err := q.QueryRowContext(ctx, `SELECT id, panel_run_uuid FROM review_jobs WHERE id = ?`, jobID).
-		Scan(&job.ID, &job.PanelRunUUID)
+	err := q.QueryRowContext(ctx, `SELECT id, uuid, panel_run_uuid, agent FROM review_jobs WHERE id = ?`, jobID).
+		Scan(&job.ID, &job.UUID, &job.PanelRunUUID, &job.Agent)
 	return &job, err
 }
 

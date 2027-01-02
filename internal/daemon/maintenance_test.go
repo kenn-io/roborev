@@ -135,10 +135,21 @@ func TestBackfillTokensRejectsLogFromPriorCanceledAttempt(t *testing.T) {
 		repo.ID, "abc123", "Author", "Subject", time.Now(),
 	)
 	require.NoError(t, err)
-	job := enqueueCompleteJob(t, db, repo.ID, commit.ID, "prior-session")
+	job, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID:   repo.ID,
+		CommitID: commit.ID,
+		GitRef:   "abc123",
+		Agent:    "codex",
+	})
+	require.NoError(t, err)
+	claimedFirst, err := db.ClaimJob("worker-1")
+	require.NoError(t, err)
+	require.Equal(t, job.ID, claimedFirst.ID)
 	jobtest.WriteCodexUsageLog(t, job, "prior-session", 1000, 100, 200)
 
-	require.NoError(t, db.ReenqueueJob(job.ID, storage.ReenqueueOpts{}))
+	retried, err := db.RetryJob(job.ID, "worker-1", 3, 0)
+	require.NoError(t, err)
+	require.True(t, retried)
 	claimed, err := db.ClaimJob("worker-2")
 	require.NoError(t, err)
 	require.NotNil(t, claimed)

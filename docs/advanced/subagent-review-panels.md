@@ -120,8 +120,9 @@ footer and apply the same rule to their commit status.
 
 If a required reviewer fails and the other reviewers report no findings, there
 is nothing to fix, so the panel needs a rerun. Select it in the `roborev tui`
-queue and press `r`. The old review stays open after the rerun until you close
-it with `roborev close <job_id>`. `/roborev-fix` and agent reminders skip it.
+queue and press `r`. The old review stays open until the new run succeeds, when
+roborev closes it automatically with a note pointing to the new job.
+`/roborev-fix` and agent reminders skip it.
 
 When a panel uses `min_severity`, member findings below the threshold stay in
 the combined output. The threshold only decides whether the panel passes or

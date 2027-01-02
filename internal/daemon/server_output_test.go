@@ -131,14 +131,17 @@ func TestHandleJobOutput(t *testing.T) {
 		assert.Empty(t, resp.Lines)
 	})
 
-	t.Run("polling failed rerun ignores output older than the attempt", func(t *testing.T) {
+	t.Run("polling failed retry ignores output older than the attempt", func(t *testing.T) {
 		job := createTestJob(t, db, filepath.Join(tmpDir, "test-repo-failed-rerun"), "retry123", "test-agent")
-		jobtest.SetJobStatus(t, db, job.ID, storage.JobStatusFailed)
+		_, err := db.ExecContext(t.Context(), `UPDATE review_jobs SET status = 'running', worker_id = 'worker-1' WHERE id = ?`, job.ID)
+		require.NoError(t, err)
 		require.NoError(t, os.MkdirAll(joblog.JobLogDir(), 0o700))
 		require.NoError(t, os.WriteFile(joblog.JobLogPath(job.ID), []byte("prior attempt output\n"), 0o600))
 		oldTime := time.Now().Add(-time.Hour)
 		require.NoError(t, os.Chtimes(joblog.JobLogPath(job.ID), oldTime, oldTime))
-		require.NoError(t, db.ReenqueueJob(job.ID, storage.ReenqueueOpts{}))
+		retried, err := db.RetryJob(job.ID, "worker-1", 3, 0)
+		require.NoError(t, err)
+		require.True(t, retried)
 		jobtest.SetJobStatus(t, db, job.ID, storage.JobStatusFailed)
 
 		w := serveHuma(t, server, http.MethodGet, fmt.Sprintf("/api/job/output?job_id=%d", job.ID), nil)

@@ -78,17 +78,6 @@ func TestResetPathsClearSyncedAt(t *testing.T) {
 		reset func(t *testing.T, db *DB, jobID int64)
 	}{
 		{
-			name: "reenqueue",
-			setup: func(t *testing.T, db *DB) int64 {
-				_, _, job := createJobChain(t, db, "/tmp/reset-reenqueue", "sha")
-				setJobStatus(t, db, job.ID, JobStatusDone)
-				return job.ID
-			},
-			reset: func(t *testing.T, db *DB, jobID int64) {
-				require.NoError(t, db.ReenqueueJob(jobID, ReenqueueOpts{}))
-			},
-		},
-		{
 			name: "retry-scoped",
 			setup: func(t *testing.T, db *DB) int64 {
 				_, _, job := createJobChain(t, db, "/tmp/reset-retry-scoped", "sha")
