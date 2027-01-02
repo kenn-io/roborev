@@ -56,6 +56,52 @@ func TestDaemonSecretEnvKeys(t *testing.T) {
 	}
 	assert.Equal(t, []string{"ROBOREV_POSTGRES_URL"}, wholeURLCfg.DaemonSecretEnvKeys())
 
+	// Leading env var supplying the start of the address followed by query
+	// parameters or libpq options must be stripped while harmless trailing
+	// variables (sslmode, db name, region) stay intact.
+	prefixedURLCases := []struct {
+		name string
+		url  string
+		want []string
+	}{
+		{
+			name: "leading var with query param",
+			url:  "${DATABASE_URL}?sslmode=require",
+			want: []string{"DATABASE_URL"},
+		},
+		{
+			name: "leading var with non-secret and secret query params",
+			url:  "$DATABASE_URL?sslmode=${SSL_MODE}&password=${EXTRA_PASS}",
+			want: []string{"DATABASE_URL", "EXTRA_PASS"},
+		},
+		{
+			name: "leading var with path and query params",
+			url:  "${DATABASE_URL}/${PG_DB}?sslmode=${SSL_MODE}",
+			want: []string{"DATABASE_URL"},
+		},
+		{
+			name: "leading var with ampersand query continuation",
+			url:  "${DATABASE_URL}&sslmode=${SSL_MODE}&sslpassword=${EXTRA_SSL_PASS}",
+			want: []string{"DATABASE_URL", "EXTRA_SSL_PASS"},
+		},
+		{
+			name: "leading var with trailing libpq pairs",
+			url:  "${PG_DSN} host=db.${AWS_REGION}.example password=${LIBPQ_EXTRA_PASS}",
+			want: []string{"PG_DSN", "LIBPQ_EXTRA_PASS"},
+		},
+		{
+			name: "harmless libpq host and region vars only",
+			url:  "host=db.${AWS_REGION}.example port=${PG_PORT} dbname=${PG_DB} sslmode=${SSL_MODE}",
+			want: nil,
+		},
+	}
+	for _, tc := range prefixedURLCases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &Config{Sync: SyncConfig{Enabled: true, PostgresURL: tc.url}}
+			assert.ElementsMatch(t, tc.want, c.DaemonSecretEnvKeys())
+		})
+	}
+
 	queryPassCfg := &Config{
 		Sync: SyncConfig{
 			Enabled:     true,

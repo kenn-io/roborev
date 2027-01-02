@@ -732,3 +732,107 @@ func TestStorageAndEnqueueRejectACPDefaultModelAndUnusedExperimentCredentials(t 
 		assert.Zero(assignCount)
 	})
 }
+
+func TestRerunRejectsInvalidBackupBeforeDiscardingReview(t *testing.T) {
+	server, db, _ := newTestServer(t)
+	fakeClaude := filepath.Join(t.TempDir(), "fake-claude")
+	require.NoError(t, os.WriteFile(fakeClaude, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	server.configWatcher.Config().ClaudeCodeCmd = fakeClaude
+
+	postRerun := func(t *testing.T, body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		payload, err := json.Marshal(body)
+		require.NoError(t, err)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/job/rerun", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		server.httpServer.Handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	t.Run("explicit agent rerun keeps existing review when backup model is invalid", func(t *testing.T) {
+		repo := testutil.NewGitRepo(t)
+		repo.CommitFile(".roborev.toml", `
+review_backup_agent = "claude-code"
+review_backup_model = "sonnet@"
+`, "invalid claude backup")
+		sha := repo.CommitFile("main.go", "package main\n", "init")
+
+		dbRepo, err := db.GetOrCreateRepo(repo.Path())
+		require.NoError(t, err)
+		job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: dbRepo.ID, GitRef: sha, Agent: "test"})
+		require.NoError(t, err)
+		claimed, err := db.ClaimJob("w1")
+		require.NoError(t, err)
+		require.Equal(t, job.ID, claimed.ID)
+		require.NoError(t, db.CompleteJob(job.ID, "prompt", `{"schema_version":4,"summary":"existing review","verdict":"pass","findings":[]}`))
+
+		rec := postRerun(t, map[string]any{"job_id": job.ID, "agent": "test"})
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+
+		// Existing review and completed job state must remain untouched.
+		afterJob, err := db.GetJobByID(job.ID)
+		require.NoError(t, err)
+		assert.Equal(t, storage.JobStatusDone, afterJob.Status)
+		afterReview, err := db.GetReviewByJobID(job.ID)
+		require.NoError(t, err)
+		assert.Contains(t, afterReview.Output, "existing review")
+
+		// Fixing the backup model lets the rerun proceed.
+		repo.WriteFile(".roborev.toml", `
+review_backup_agent = "claude-code"
+review_backup_model = "sonnet"
+`)
+		okRec := postRerun(t, map[string]any{"job_id": job.ID, "agent": "test"})
+		require.Equal(t, http.StatusOK, okRec.Code, okRec.Body.String())
+		require.NoError(t, db.CancelJob(job.ID))
+	})
+
+	t.Run("automatic sign-in recovery rerun rejects invalid backup before mutating job", func(t *testing.T) {
+		agent.RegisterForTest(t, &agent.FakeAgent{NameStr: "signin-old-agent"})
+		repo := testutil.NewGitRepo(t)
+		repo.CommitFile(".roborev.toml", `
+review_agent = "test"
+review_backup_agent = "claude-code"
+review_backup_model = "sonnet@"
+`, "preferred test with invalid claude backup")
+		sha := repo.CommitFile("main.go", "package main\n", "init")
+
+		dbRepo, err := db.GetOrCreateRepo(repo.Path())
+		require.NoError(t, err)
+		job, err := db.EnqueueJob(storage.EnqueueOpts{RepoID: dbRepo.ID, GitRef: sha, Agent: "signin-old-agent"})
+		require.NoError(t, err)
+		claimed, err := db.ClaimJob("w1")
+		require.NoError(t, err)
+		require.Equal(t, job.ID, claimed.ID)
+		signInErr := agent.SignInErrorText("signin-old-agent", "codex", "not logged in")
+		require.True(t, agent.IsSignInFailure(signInErr))
+		_, err = db.FailJob(job.ID, "", signInErr)
+		require.NoError(t, err)
+
+		// Rerun without explicit agent triggers automatic sign-in recovery
+		// onto "test", which must validate the claude-code backup before
+		// requeuing.
+		rec := postRerun(t, map[string]any{"job_id": job.ID})
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+
+		afterJob, err := db.GetJobByID(job.ID)
+		require.NoError(t, err)
+		assert.Equal(t, storage.JobStatusFailed, afterJob.Status)
+		assert.Equal(t, "signin-old-agent", afterJob.Agent)
+
+		// Fixing the backup model lets automatic sign-in recovery succeed.
+		repo.WriteFile(".roborev.toml", `
+review_agent = "test"
+review_backup_agent = "claude-code"
+review_backup_model = "sonnet"
+`)
+		okRec := postRerun(t, map[string]any{"job_id": job.ID})
+		require.Equal(t, http.StatusOK, okRec.Code, okRec.Body.String())
+		requeued, err := db.GetJobByID(job.ID)
+		require.NoError(t, err)
+		assert.Equal(t, storage.JobStatusQueued, requeued.Status)
+		assert.Equal(t, "test", requeued.Agent)
+		require.NoError(t, db.CancelJob(job.ID))
+	})
+}

@@ -110,32 +110,69 @@ func collectPostgresSecretEnvKeys(raw string, collect func(string)) {
 				collect(userinfo)
 			}
 		}
-		if query != "" {
-			for param := range strings.SplitSeq(query, "&") {
-				k, v, ok := strings.Cut(param, "=")
-				if !ok {
-					continue
-				}
-				if isPostgresSecretParam(k) {
-					collect(v)
-				}
-			}
+		collectPostgresQuerySecretEnvKeys(query, collect)
+		return
+	}
+
+	// Variable supplying the start of a connection string or URI, optionally
+	// followed by query parameters, path, or libpq options (for example
+	// "${DATABASE_URL}?sslmode=require" or "$PG_DSN sslmode=require"). Collect
+	// the leading variable(s) plus any secret query/libpq parameters while
+	// leaving harmless trailing host/region/sslmode variables intact.
+	if strings.HasPrefix(raw, "$") {
+		if idx := strings.IndexAny(raw, "?&"); idx >= 0 {
+			collect(leadingPostgresAddressPrefix(raw[:idx]))
+			query, _, _ := strings.Cut(raw[idx+1:], "#")
+			collectPostgresQuerySecretEnvKeys(query, collect)
+			return
 		}
+		if idx := strings.IndexAny(raw, " \t\n\r"); idx >= 0 {
+			collect(leadingPostgresAddressPrefix(raw[:idx]))
+			collectPostgresLibpqSecretEnvKeys(raw[idx+1:], collect)
+			return
+		}
+		collect(leadingPostgresAddressPrefix(raw))
 		return
 	}
 
 	// Libpq key=value DSN (e.g. "host=db.${AWS_REGION}.example password=${PG_PASS}").
 	if strings.Contains(raw, "=") {
-		for _, pair := range parseLibpqPairs(raw) {
-			if isPostgresSecretParam(pair.key) {
-				collect(pair.val)
-			}
-		}
+		collectPostgresLibpqSecretEnvKeys(raw, collect)
 		return
 	}
 
 	// Whole connection string stored in an env var (e.g. "$POSTGRES_URL" or "${DATABASE_URL}").
 	collect(raw)
+}
+
+func leadingPostgresAddressPrefix(s string) string {
+	if idx := strings.IndexAny(s, "/@#"); idx >= 0 {
+		return s[:idx]
+	}
+	return s
+}
+
+func collectPostgresQuerySecretEnvKeys(query string, collect func(string)) {
+	if query == "" {
+		return
+	}
+	for param := range strings.SplitSeq(query, "&") {
+		k, v, ok := strings.Cut(param, "=")
+		if !ok {
+			continue
+		}
+		if isPostgresSecretParam(k) {
+			collect(v)
+		}
+	}
+}
+
+func collectPostgresLibpqSecretEnvKeys(dsn string, collect func(string)) {
+	for _, pair := range parseLibpqPairs(dsn) {
+		if isPostgresSecretParam(pair.key) {
+			collect(pair.val)
+		}
+	}
 }
 
 func isPostgresSecretParam(key string) bool {
