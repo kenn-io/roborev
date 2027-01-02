@@ -971,12 +971,13 @@ func (wp *WorkerPool) promptBuilderForJob(
 				return nil, fmt.Errorf("load CI review config: %w", err)
 			}
 			log.Printf("worker: warning: failed to load CI review config: %v", err)
-			repoConfig.Config = nil
+			builder = builder.WithInvalidRepoConfig(repoConfig.Ref)
+		} else {
+			builder = builder.WithRepoConfig(
+				repoConfig.Config,
+				repoConfig.Ref,
+			)
 		}
-		builder = builder.WithRepoConfig(
-			repoConfig.Config,
-			repoConfig.Ref,
-		)
 	}
 	return builder, nil
 }
