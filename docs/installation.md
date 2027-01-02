@@ -229,6 +229,14 @@ skips the daemon restart as if `--no-restart` were given. Read the
 interface to read recent release notes. The browser application also has a
 release-notes viewer in its header.
 
+### Upgrading past 0.80.0
+
+Check this item before updating from 0.80.0 or earlier:
+
+| If you use... | Upgrade action |
+| --- | --- |
+| Raw agent job logs older than 30 days | `job_log_retention_days` now defaults to `30` and runs immediately at daemon startup. Set `job_log_retention_days = 0` in `~/.roborev/config.toml` before upgrading or restarting the daemon if you need to keep older job logs on disk. Reviews and comments stored in SQLite are unaffected. See [Stored prompts and retention](/docs/configuration/#stored-prompts-and-retention). |
+
 ### Upgrading to 0.79.0
 
 Check these items before updating from 0.78.x or earlier:

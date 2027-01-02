@@ -16,12 +16,13 @@ import (
 	"go.kenn.io/roborev/internal/storage"
 )
 
-func snapshotSuppliedReviewSettings(opts *storage.EnqueueOpts, settings daemonapi.SuppliedReviewSettings) error {
+func snapshotSuppliedReviewSettings(opts *storage.EnqueueOpts, frozen reviewplan.SuppliedReviewSnapshot) error {
 	plan, err := cipoll.ExperimentPlanForJob(*opts)
 	if err != nil {
 		return err
 	}
-	snapshot, err := json.Marshal(reviewplan.SuppliedReviewSnapshot{SuppliedReviewSettings: settings, Execution: plan})
+	frozen.Execution = plan
+	snapshot, err := json.Marshal(frozen)
 	if err != nil {
 		return err
 	}

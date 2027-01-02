@@ -103,6 +103,13 @@ type Builder struct {
 	pullRequest      PullRequest
 	// binaryEvidence hands reviewers committed copies of changed binary files.
 	binaryEvidence bool
+	suppliedPolicy *SuppliedPolicy
+}
+
+// SuppliedPolicy is review policy chosen by the caller of the review.
+type SuppliedPolicy struct {
+	Guidelines      string
+	ExcludePatterns []string
 }
 
 // PullRequest is the title and description of the pull request whose
@@ -190,6 +197,14 @@ func (b *Builder) WithPullRequest(pr PullRequest) *Builder {
 	return &next
 }
 
+// WithSuppliedPolicy returns a builder that uses policy instead of the
+// guidelines and exclude patterns in global and repository config.
+func (b *Builder) WithSuppliedPolicy(policy SuppliedPolicy) *Builder {
+	next := *b
+	next.suppliedPolicy = &policy
+	return &next
+}
+
 // WithKataClient returns a builder that resolves kata task context via client.
 // A nil client disables kata context.
 func (b *Builder) WithKataClient(client kata.Client) *Builder {
@@ -233,6 +248,9 @@ func (b *Builder) WithInvalidRepoConfig(ref string) *Builder {
 func (b *Builder) resolveExcludes(
 	reviewType string,
 ) []string {
+	if b.suppliedPolicy != nil {
+		return b.suppliedPolicy.ExcludePatterns
+	}
 	if b.repoCfgSet && b.repoCfgRef != "" {
 		return config.ResolveExcludePatternsFromConfig(b.repoCfg, b.globalCfg, reviewType)
 	}
@@ -793,8 +811,14 @@ func (b *Builder) newPromptBuildContext(agentName, reviewType, minSeverity, defa
 }
 
 func (b *Builder) defaultOptionalSections(additionalContext string) ReviewOptionalContext {
+	var guidelines string
+	if b.suppliedPolicy != nil {
+		guidelines = b.suppliedPolicy.Guidelines
+	} else {
+		guidelines = b.loadGuidelines()
+	}
 	return ReviewOptionalContext{
-		ProjectGuidelines: buildProjectGuidelinesSectionView(b.loadGuidelines()),
+		ProjectGuidelines: buildProjectGuidelinesSectionView(guidelines),
 		AdditionalContext: buildAdditionalContextSection(additionalContext),
 	}
 }

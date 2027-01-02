@@ -1670,6 +1670,9 @@ components:
           format: uri
           readOnly: true
           type: string
+        context:
+          $ref: "#/components/schemas/SuppliedPanelContext"
+          description: Context for the prompts roborev builds
         git_ref:
           description: Commit or range resolved once for every reviewer and synthesis
           minLength: 1
@@ -6081,11 +6084,27 @@ components:
           description: Restate the kept findings in plain words
           type: boolean
       type: object
+    SuppliedPanelContext:
+      additionalProperties: false
+      properties:
+        additional:
+          description: Markdown shown before the diff, such as pull request discussion
+          type: string
+        guidelines:
+          description: Project review guidelines
+          type: string
+        pull_request:
+          $ref: "#/components/schemas/SuppliedPanelPullRequest"
+          description: Pull request text shown with a commit range
+      type: object
     SuppliedPanelMember:
       additionalProperties: false
       properties:
         agent:
           minLength: 1
+          type: string
+        instructions:
+          description: Reviewer instructions added to the end of the prompt
           type: string
         min_severity:
           type: string
@@ -6099,6 +6118,7 @@ components:
         reasoning:
           type: string
         review_prompt:
+          description: Complete review prompt; omit it to have roborev build one for the review type
           minLength: 1
           type: string
         review_settings:
@@ -6107,7 +6127,6 @@ components:
           type: string
       required:
         - name
-        - review_prompt
         - review_settings
         - agent
       type: object

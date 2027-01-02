@@ -1046,6 +1046,11 @@ Before you turn the setting on:
     outside any limit on the daemon's service. `agent_memory_max_mb` still
     applies.
 
+Run `roborev agent check --sandbox` as the daemon's account, with the daemon's
+`PATH` and `XDG_RUNTIME_DIR`, before you turn the setting on and before each
+Codex or nono update. It makes one real model call in the sandbox and fails if a
+review could not run there.
+
 The clone does not contain submodule contents or files stored in Git LFS.
 
 ## Checking findings before posting

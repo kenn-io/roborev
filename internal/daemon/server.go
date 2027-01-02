@@ -3505,7 +3505,7 @@ func (s *Server) enqueueSingleAgent(
 	if in.req.ReviewSettings != nil {
 		o.BackupAgent, o.BackupModel = execution.BackupAgent, execution.BackupModel
 		// Even an empty severity is supplied policy, not an invitation to resolve local defaults.
-		if err := snapshotSuppliedReviewSettings(&o, *in.req.ReviewSettings); err != nil {
+		if err := snapshotSuppliedReviewSettings(&o, reviewplan.SuppliedReviewSnapshot{SuppliedReviewSettings: *in.req.ReviewSettings}); err != nil {
 			return errorJSON(http.StatusInternalServerError, err.Error()), nil
 		}
 	}
