@@ -103,25 +103,62 @@ func migrateReviewCloseTimestamps(ctx context.Context, db *DB) error {
 	}
 	// Backfill every pre-upgrade review so pre-upgrade reopens (including
 	// already-synced owner reopens) retain their causal timestamp against older
-	// cached closes. Keep resolved legacy conversions on open reviews at
-	// created_at so a conversion does not masquerade as a newer reopen.
+	// cached closes. For reviews whose latest update was a resolved legacy
+	// conversion (including automatic conversions where UPDATE ran up to 1s
+	// after INSERT into legacy_reviews) and whose closed flag did not change,
+	// restore the pre-conversion close timestamp and writer instead of letting
+	// the conversion timestamp beat a real offline edit.
 	closeAtExpr := `COALESCE(updated_at, created_at)`
+	closeByExpr := `updated_by_machine_id`
 	if hasLegacyReviews {
-		closeAtExpr = `CASE
-			WHEN closed = 0 AND EXISTS (
-				SELECT 1 FROM legacy_reviews l
-				WHERE l.uuid = reviews.uuid
-				  AND l.resolved_at IS NOT NULL
-				  AND ` + SqliteNormalizedTimestampExpr("reviews.updated_at") + ` <= ` + SqliteNormalizedTimestampExpr("l.resolved_at") + `
-			)
-			THEN created_at
-			ELSE COALESCE(updated_at, created_at)
-		END`
+		hasArchiveClosed, err := hasColumn(ctx, db, "legacy_reviews", "closed")
+		if err != nil {
+			return err
+		}
+		convWindow := SqliteNormalizedTimestampExpr("reviews.updated_at") + ` <= datetime(` + SqliteZonedTimestampExpr("l.resolved_at") + `, '+1 second')`
+		if hasArchiveClosed {
+			closeAtExpr = `COALESCE(
+				(SELECT CASE
+				          WHEN reviews.closed != 0 THEN COALESCE(l.updated_at, reviews.created_at)
+				          ELSE reviews.created_at
+				        END
+				 FROM legacy_reviews l
+				 WHERE l.uuid = reviews.uuid
+				   AND l.resolved_at IS NOT NULL
+				   AND reviews.closed = l.closed
+				   AND ` + convWindow + `
+				 ORDER BY l.archive_id DESC
+				 LIMIT 1),
+				COALESCE(updated_at, created_at)
+			)`
+			closeByExpr = `COALESCE(
+				(SELECT COALESCE(l.updated_by_machine_id, reviews.updated_by_machine_id)
+				 FROM legacy_reviews l
+				 WHERE l.uuid = reviews.uuid
+				   AND l.resolved_at IS NOT NULL
+				   AND reviews.closed = l.closed
+				   AND ` + convWindow + `
+				 ORDER BY l.archive_id DESC
+				 LIMIT 1),
+				updated_by_machine_id
+			)`
+		} else {
+			closeAtExpr = `CASE
+				WHEN closed = 0 AND EXISTS (
+					SELECT 1 FROM legacy_reviews l
+					WHERE l.uuid = reviews.uuid
+					  AND l.resolved_at IS NOT NULL
+					  AND ` + convWindow + `
+				)
+				THEN created_at
+				ELSE COALESCE(updated_at, created_at)
+			END`
+		}
 	}
 	_, err := db.ExecContext(ctx, `
 		UPDATE reviews
 		SET closed_updated_at = `+closeAtExpr+`,
-		    closed_updated_by_machine_id = updated_by_machine_id
+		    closed_updated_by_machine_id = `+closeByExpr+`
 		WHERE closed_updated_at IS NULL
 	`)
 	return err

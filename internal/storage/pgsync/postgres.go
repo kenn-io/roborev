@@ -574,23 +574,42 @@ func (p *PgPool) migrateJobColumns(ctx context.Context, currentVersion int) erro
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
 		for _, stmt := range []string{
+			`CREATE TABLE IF NOT EXISTS legacy_reviews (
+				uuid UUID PRIMARY KEY,
+				record JSONB NOT NULL,
+				migration_error TEXT NOT NULL,
+				resolved_at TIMESTAMPTZ
+			)`,
 			`ALTER TABLE reviews ADD COLUMN IF NOT EXISTS closed_updated_at TIMESTAMPTZ`,
 			`ALTER TABLE reviews ADD COLUMN IF NOT EXISTS closed_updated_by_machine_id UUID`,
 			// Backfill every pre-upgrade review so synced owner reopens keep their
-			// causal timestamp against older cached closes. Keep resolved legacy
-			// conversions on open reviews at created_at.
+			// causal timestamp against older cached closes. For reviews whose latest
+			// update was a resolved legacy conversion (automatic or client-pushed,
+			// where reviews.updated_at runs up to 1s after legacy_reviews.resolved_at)
+			// and whose closed flag did not change, restore the pre-conversion close
+			// timestamp and writer so a conversion cannot beat an offline edit.
 			`UPDATE reviews
-			 SET closed_updated_at = CASE
-			       WHEN closed = FALSE AND EXISTS (
-			         SELECT 1 FROM legacy_reviews l
-			         WHERE l.uuid = reviews.uuid
-			           AND l.resolved_at IS NOT NULL
-			           AND reviews.updated_at <= l.resolved_at
-			       )
-			       THEN created_at
-			       ELSE COALESCE(updated_at, created_at)
-			     END,
-			     closed_updated_by_machine_id = updated_by_machine_id
+			 SET closed_updated_at = COALESCE(
+			       (SELECT CASE
+			                 WHEN reviews.closed THEN COALESCE(NULLIF(l.record->>'updated_at', '')::timestamptz, reviews.created_at)
+			                 ELSE reviews.created_at
+			               END
+			        FROM legacy_reviews l
+			        WHERE l.uuid = reviews.uuid
+			          AND l.resolved_at IS NOT NULL
+			          AND reviews.closed = COALESCE((l.record->>'closed')::boolean, FALSE)
+			          AND reviews.updated_at <= l.resolved_at + INTERVAL '1 second'),
+			       COALESCE(updated_at, created_at)
+			     ),
+			     closed_updated_by_machine_id = COALESCE(
+			       (SELECT COALESCE(NULLIF(l.record->>'updated_by_machine_id', '')::uuid, reviews.updated_by_machine_id)
+			        FROM legacy_reviews l
+			        WHERE l.uuid = reviews.uuid
+			          AND l.resolved_at IS NOT NULL
+			          AND reviews.closed = COALESCE((l.record->>'closed')::boolean, FALSE)
+			          AND reviews.updated_at <= l.resolved_at + INTERVAL '1 second'),
+			       updated_by_machine_id
+			     )
 			 WHERE closed_updated_at IS NULL`,
 			`INSERT INTO schema_version (version) VALUES (30) ON CONFLICT (version) DO NOTHING`,
 		} {

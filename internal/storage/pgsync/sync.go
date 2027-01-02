@@ -1197,11 +1197,13 @@ func (s *pullSession) upsertPulledReview(ctx context.Context, r PulledReview) (b
 
 		if pendingReview {
 			// Keep a pending local edit queued unless the server holds a
-			// strictly newer close state.
+			// strictly newer close state. Even then, keep an owner's pending
+			// review content (or a non-owner's pending legacy conversion against
+			// a server legacy envelope) queued while applying the newer close.
 			if closeCmp >= 0 {
 				return false, nil
 			}
-			if legacyDocument && localHasNonLegacy {
+			if locallyOwned || (legacyDocument && localHasNonLegacy) {
 				_, err := s.exec(ctx, `
 					UPDATE reviews
 					SET closed = ?, closed_updated_at = ?, closed_updated_by_machine_id = ?

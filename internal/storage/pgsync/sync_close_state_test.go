@@ -171,3 +171,58 @@ func TestReconcilePushedReviewsRespectsConcurrentLocalEdit(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(stillPending, 1)
 }
+
+func TestUpsertPulledReviewPreservesPendingOwnerConversionOnNewerClose(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	h := newSyncTestHelper(t)
+
+	job := h.createCompletedJob("pending-owner-conv-sha")
+	review, err := h.db.GetReviewByJobID(job.ID)
+	require.NoError(t, err)
+	require.NoError(t, MarkJobSynced(h.db, job.ID))
+
+	// Owner has a locally converted structured review still pending upload.
+	ownerDoc := testutil.ReviewFixtureJSON("Owner converted summary.")
+	tOld := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	_, err = h.db.ExecContext(t.Context(), `
+		UPDATE reviews
+		SET structured_output = ?, closed = 0, closed_updated_at = ?, closed_updated_by_machine_id = ?,
+		    updated_by_machine_id = ?, updated_at = ?, synced_at = NULL
+		WHERE id = ?`,
+		string(ownerDoc), tOld.Format(time.RFC3339Nano), h.machineID, h.machineID, tOld.Format(time.RFC3339Nano), review.ID)
+	require.NoError(t, err)
+
+	// Peer converted the same review independently and closed it later.
+	peerID := storagetest.TestUUID("peer-converter")
+	peerDoc := testutil.ReviewFixtureJSON("Peer converted summary.")
+	tClose := tOld.Add(time.Minute)
+	changed, err := upsertPulledReview(h.db, PulledReview{
+		UUID:                     *review.UUID,
+		JobUUID:                  *job.UUID,
+		Agent:                    "test",
+		JobEnqueuedAt:            storedJobEnqueuedAt(t, h.db, job.ID),
+		JobSourceMachineID:       storedJobSourceMachineID(t, h.db, job.ID),
+		Closed:                   true,
+		ClosedUpdatedAt:          &tClose,
+		ClosedUpdatedByMachineID: &peerID,
+		StructuredOutput:         peerDoc,
+		UpdatedByMachineID:       peerID,
+		CreatedAt:                review.CreatedAt,
+		UpdatedAt:                tClose,
+	})
+	require.NoError(t, err)
+	assert.True(changed)
+
+	stored, err := h.db.GetReviewByJobID(job.ID)
+	require.NoError(t, err)
+	assert.True(stored.Closed, "newer peer close must be applied")
+	var storedJSON string
+	require.NoError(t, h.db.QueryRowContext(t.Context(), `SELECT structured_output FROM reviews WHERE id = ?`, review.ID).Scan(&storedJSON))
+	assert.JSONEq(string(ownerDoc), storedJSON, "owner's pending conversion must not be overwritten")
+
+	pending, err := GetReviewsToSync(h.db, h.machineID, 10)
+	require.NoError(t, err)
+	require.Len(t, pending, 1, "owner's pending conversion must remain queued for upload")
+	assert.JSONEq(string(ownerDoc), string(pending[0].StructuredOutput))
+}

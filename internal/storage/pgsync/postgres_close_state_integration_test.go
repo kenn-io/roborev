@@ -189,6 +189,84 @@ func TestIntegration_SyncReviewCloseDeliveryOrders(t *testing.T) { //nolint:para
 		require.NoError(t, err)
 		assert.False(peerRev.Closed, "peer must converge to owner's pre-upgrade reopen")
 	})
+
+	t.Run("v29-v30 upgrade handles automatic legacy conversions where updated_at follows resolved_at", func(t *testing.T) {
+		assert := assert.New(t)
+		pool := openTestPgPoolRawAtVersion(t, 29)
+		ctx := t.Context()
+
+		ownerID := uuid.New()
+		peerID := uuid.New()
+		converterID := uuid.New()
+		_, err := pool.pool.Exec(ctx,
+			`INSERT INTO roborev.machines (machine_id, name) VALUES ($1, 'owner'), ($2, 'peer'), ($3, 'converter')`,
+			ownerID, peerID, converterID)
+		require.NoError(t, err)
+
+		repoIdentity := "https://example.com/team/pre-upgrade-conv.git"
+		pgRepoID := createTestRepo(t, pool.Pool(), TestRepoOpts{Identity: repoIdentity})
+		enqueued := base.Add(-10 * time.Minute)
+		closedBeforeConvAt := base.Add(-6 * time.Minute)
+		convResolvedAt := base.Add(-1 * time.Minute)
+		// Automatic PG conversion runs INSERT INTO legacy_reviews (resolved_at = clock_timestamp())
+		// BEFORE UPDATE reviews (updated_at = clock_timestamp()), so updated_at > resolved_at.
+		convUpdatedAt := convResolvedAt.Add(15 * time.Millisecond)
+
+		insertCase := func(sha string, closed bool, preUpdatedAt time.Time, preBy uuid.UUID, postClosed bool, postUpdatedAt time.Time, postBy uuid.UUID) uuid.UUID {
+			t.Helper()
+			cID := createTestCommit(t, pool.Pool(), TestCommitOpts{RepoID: pgRepoID, SHA: sha})
+			jUUID := uuid.New()
+			rUUID := uuid.New()
+			createTestJob(t, pool.Pool(), TestJobOpts{
+				UUID:            jUUID,
+				RepoID:          pgRepoID,
+				CommitID:        cID,
+				SourceMachineID: ownerID,
+				EnqueuedAt:      enqueued,
+			})
+			_, err := pool.pool.Exec(ctx, `
+				INSERT INTO roborev.reviews
+				  (uuid, job_uuid, job_enqueued_at, job_source_machine_id, agent, prompt, output, closed,
+				   structured_output, updated_by_machine_id, created_at, updated_at)
+				VALUES ($1, $2, $3, $4, 'test', '', '', $5, $6::jsonb, $7, $8, $9)
+			`, rUUID, jUUID, enqueued, ownerID, postClosed,
+				`{"schema_version":1,"summary":"Converted.","findings":[]}`,
+				postBy, enqueued, postUpdatedAt)
+			require.NoError(t, err)
+			_, err = pool.pool.Exec(ctx, `
+				INSERT INTO roborev.legacy_reviews (uuid, record, migration_error, resolved_at)
+				VALUES ($1::uuid, jsonb_build_object(
+					'uuid', ($1::uuid)::text,
+					'closed', $2::boolean,
+					'created_at', $3::timestamptz,
+					'updated_at', $4::timestamptz,
+					'updated_by_machine_id', ($5::uuid)::text
+				), '', $6)
+			`, rUUID, closed, enqueued, preUpdatedAt, preBy, convResolvedAt)
+			require.NoError(t, err)
+			return rUUID
+		}
+
+		openConvUUID := insertCase("sha-open-conv", false, enqueued, ownerID, false, convUpdatedAt, converterID)
+		closedConvUUID := insertCase("sha-closed-conv", true, closedBeforeConvAt, peerID, true, convUpdatedAt, converterID)
+		reopenedPostConvUUID := insertCase("sha-reopened-post-conv", true, closedBeforeConvAt, peerID, false, convUpdatedAt, ownerID)
+
+		require.NoError(t, pool.EnsureSchema(ctx))
+
+		check := func(rUUID uuid.UUID, wantAt time.Time, wantBy uuid.UUID, label string) {
+			t.Helper()
+			var gotAt time.Time
+			var gotBy uuid.UUID
+			require.NoError(t, pool.pool.QueryRow(ctx,
+				`SELECT closed_updated_at, closed_updated_by_machine_id FROM roborev.reviews WHERE uuid = $1`, rUUID,
+			).Scan(&gotAt, &gotBy))
+			assert.True(gotAt.Equal(wantAt), "%s: got %v, want %v", label, gotAt, wantAt)
+			assert.Equal(wantBy, gotBy, label)
+		}
+		check(openConvUUID, enqueued, ownerID, "open automatic conversion uses created_at")
+		check(closedConvUUID, closedBeforeConvAt, peerID, "closed automatic conversion restores pre-conversion close timestamp and writer")
+		check(reopenedPostConvUUID, convUpdatedAt, ownerID, "same-second reopen changing closed keeps updated_at")
+	})
 }
 
 func openSQLiteAtV31(t *testing.T) *storage.DB {
