@@ -940,4 +940,51 @@ synthesis_agent = "test"
 		assert.Empty(t, req.DiffContent)
 		assert.Contains(t, req.SecurityDiffContent, "gen/secret.go")
 	})
+
+	t.Run("type security with mixed panel still filters ordinary diff", func(t *testing.T) {
+		repo.WriteFile("app.go", "package app\nfunc ChangedAgain() {}\n")
+		repo.WriteFile("gen/secret.go", "package gen\nconst Secret = 3\n")
+
+		_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty", "--type", "security", "--panel", "mixed")
+		require.NoError(t, err)
+		require.Len(t, captured, 1)
+		req := <-captured
+		assert.Contains(t, req.DiffContent, "app.go")
+		assert.NotContains(t, req.DiffContent, "gen/secret.go")
+		assert.Contains(t, req.SecurityDiffContent, "app.go")
+		assert.Contains(t, req.SecurityDiffContent, "gen/secret.go")
+	})
+}
+
+func TestReviewDirtyMixedPanelOlderDaemonError(t *testing.T) {
+	repo, mux := clitest.SetupTestEnvironment(t)
+	repo.CommitFile(".roborev.toml", `
+exclude_patterns = ["gen/"]
+
+[review]
+default_panel = "mixed"
+
+[review.subagents.general]
+agent = "test"
+review_type = "default"
+
+[review.subagents.security]
+agent = "test"
+review_type = "security"
+
+[review.panels.mixed]
+members = ["general", "security"]
+synthesis_agent = "test"
+`, "configure mixed panel")
+	repo.CommitFile("gen/secret.go", "package gen\n", "base gen")
+	repo.WriteFile("gen/secret.go", "package gen\nconst Secret = 1\n")
+
+	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"diff_content required for dirty review"}`))
+	})
+
+	_, _, err := executeReviewCmd("--repo", repo.Dir, "--dirty")
+	require.ErrorContains(t, err, "daemon needs an update")
+	require.ErrorContains(t, err, "roborev daemon restart")
 }

@@ -369,34 +369,63 @@ Examples:
 					cmd.Printf("Reviewing %d commits since %s\n", len(commits), since)
 				}
 			} else if dirty {
-				// Dirty review - capture uncommitted changes from one working-tree
-				// snapshot so normal and security diffs agree on the exact same
-				// file state. Use working-tree repo config (not default branch)
-				// so local exclude_patterns changes apply.
-				globalCfg, _ := cli.LoadConfig()
-				excludes := config.ResolveExcludePatternsLocal(
-					root, globalCfg, reviewType,
-				)
-				securityExcludes := config.ResolveExcludePatternsLocal(
-					root, globalCfg, "security",
-				)
-				snap, err := git.CaptureDirtyDiffSet(ctx, root, excludes, securityExcludes)
+				// Dirty review - capture uncommitted changes. Use working-tree
+				// repo config (not default branch) so local exclude_patterns
+				// changes apply.
+				dirtyFiles, err = git.GetDirtyFilesChangedCtx(ctx, root)
 				if err != nil {
-					return fmt.Errorf("capture dirty diff: %w", err)
+					return fmt.Errorf("get dirty files: %w", err)
 				}
-				dirtyFiles = snap.DirtyFiles
 				if len(dirtyFiles) == 0 {
 					return fmt.Errorf("no uncommitted changes to review")
 				}
-				diffContent = snap.Diff
-				securityDiffContent = snap.SecurityDiff
 
-				hasSecurity := strings.EqualFold(strings.TrimSpace(reviewType), "security") ||
-					(!local && dirtyPanelMayIncludeSecurity(root, panel, reviewType, globalCfg))
+				globalCfg, _ := cli.LoadConfig()
+				hasOrdinary, hasSecurity := dirtyPanelReviewTypes(
+					root, panel, reviewType, local, globalCfg,
+				)
+				diffReviewType := reviewType
+				if hasOrdinary && strings.EqualFold(strings.TrimSpace(diffReviewType), "security") {
+					diffReviewType = ""
+				}
+				excludes := config.ResolveExcludePatternsLocal(
+					root, globalCfg, diffReviewType,
+				)
+				diffContent, err = git.GetDirtyDiff(root, excludes...)
+				if err != nil {
+					return fmt.Errorf("get dirty diff: %w", err)
+				}
+
+				securityExcludes := excludes
+				securityDiffContent = diffContent
+				if hasSecurity {
+					securityExcludes = config.ResolveExcludePatternsLocal(
+						root, globalCfg, "security",
+					)
+					if !slices.Equal(excludes, securityExcludes) {
+						// Capture the security diff with a second git.GetDirtyDiff
+						// call without repo exclude_patterns. If files change
+						// between the two calls, the two diffs may differ.
+						securityDiffContent, err = git.GetDirtyDiff(root, securityExcludes...)
+						if err != nil {
+							return fmt.Errorf("get dirty security diff: %w", err)
+						}
+					}
+				}
+
 				hasAnyDiff := diffContent != "" || (hasSecurity && securityDiffContent != "")
 				if !hasAnyDiff && !prompt.HasDependencyMetadataFiles(dirtyFiles) {
-					hasIncluded := snap.HasIncluded || (hasSecurity && snap.HasSecurityIncluded)
-					if !hasIncluded {
+					included, err := git.HasReviewableDirtyChanges(root, excludes...)
+					if err != nil {
+						return fmt.Errorf("list uncommitted files left after exclusions: %w", err)
+					}
+					if !included && hasSecurity && !slices.Equal(excludes, securityExcludes) {
+						included, err = git.HasReviewableDirtyChanges(root, securityExcludes...)
+						if err != nil {
+							return fmt.Errorf("list uncommitted security files left after exclusions: %w", err)
+						}
+					}
+					if !included {
 						return &prompt.NoReviewableChangesError{Ref: "the working tree", Excluded: len(dirtyFiles)}
 					}
 					return fmt.Errorf("no changes to review (diff is empty)")
@@ -482,6 +511,11 @@ Examples:
 			}
 
 			if resp.StatusCode != http.StatusCreated {
+				if dirty && diffContent == "" && reqSecurityDiff != "" &&
+					resp.StatusCode == http.StatusBadRequest &&
+					strings.Contains(string(body), "diff_content required for dirty review") {
+					return fmt.Errorf("daemon needs an update to review excluded-only uncommitted changes in mixed panels; update and restart it ('roborev daemon restart')")
+				}
 				return fmt.Errorf("review failed: %s", body)
 			}
 
@@ -699,40 +733,50 @@ func runLocalReview(cmd *cobra.Command, repoPath string, gitRef, diffContent str
 	return nil
 }
 
-// dirtyPanelMayIncludeSecurity reports whether the requested dirty review may
-// run a panel that includes a security reviewer. When true, an empty filtered
-// diff with a non-empty security diff is forwarded to the daemon so voting
-// security members can still review repo-excluded files while the daemon skips
-// empty-diff members and enforces the voting-member gate.
-func dirtyPanelMayIncludeSecurity(repoPath, requestedPanel, reviewType string, globalCfg *config.Config) bool {
-	if strings.EqualFold(strings.TrimSpace(requestedPanel), "none") {
-		return false
-	}
-	repoCfg, repoErr := config.LoadRepoConfig(repoPath)
-	if repoErr != nil {
-		return strings.TrimSpace(requestedPanel) != ""
+// dirtyPanelReviewTypes reports whether the requested dirty review may run
+// ordinary (non-security) and/or security reviewers. When a panel has an
+// ordinary member, the filtered diff must be captured even if --type security
+// was passed, because panel members use their own configured review_type.
+func dirtyPanelReviewTypes(
+	repoPath, requestedPanel, reviewType string, local bool, globalCfg *config.Config,
+) (hasOrdinary, hasSecurity bool) {
+	isSec := strings.EqualFold(strings.TrimSpace(reviewType), "security")
+	if local || strings.EqualFold(strings.TrimSpace(requestedPanel), "none") {
+		return !isSec, isSec
 	}
 	panelName := strings.TrimSpace(requestedPanel)
+	repoCfg, repoErr := config.LoadRepoConfig(repoPath)
+	if repoErr != nil {
+		if panelName != "" {
+			return true, true
+		}
+		return !isSec, isSec
+	}
 	if panelName == "" {
 		if !config.IsGeneralReviewType(reviewType) {
-			return false
+			return !isSec, isSec
 		}
 		merged := config.MergeReviewConfigFromConfig(repoCfg, globalCfg)
 		panelName = strings.TrimSpace(merged.DefaultPanel)
 		if panelName == "" {
-			return false
+			return !isSec, isSec
 		}
 	}
 	members, _, err := config.ResolveCIPanel(panelName, repoCfg, globalCfg)
 	if err != nil {
-		return true
+		return true, true
 	}
 	for _, m := range members {
 		if strings.EqualFold(strings.TrimSpace(m.ReviewType), "security") {
-			return true
+			hasSecurity = true
+		} else {
+			hasOrdinary = true
 		}
 	}
-	return false
+	if !hasOrdinary && !hasSecurity {
+		return !isSec, isSec
+	}
+	return hasOrdinary, hasSecurity
 }
 
 // findChildGitRepos returns the names of immediate child directories that are git repos.
