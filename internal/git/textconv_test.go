@@ -1,6 +1,7 @@
 package git
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -338,4 +339,48 @@ func TestDecodeUTF16(t *testing.T) {
 	assert.False(t, ok)
 	_, ok = decodeUTF16([]byte("%PDF\x00v1"), "")
 	assert.False(t, ok)
+}
+
+func TestChangedBinaryFilesKeepsUTF16OnCleanMerge(t *testing.T) {
+	ctx := t.Context()
+	repo := NewTestRepo(t)
+	repo.WriteFile("README.md", "base\n")
+	repo.Run("add", "-A")
+	repo.Run("commit", "-m", "base")
+	defaultBranch := strings.TrimSpace(repo.Run("branch", "--show-current"))
+
+	// Add a UTF-16LE script on a side branch.
+	repo.Run("checkout", "-b", "feature")
+	repo.WriteFile("deploy.ps1", encodeUTF16LE("Write-Output 'hello'\n"))
+	repo.Run("add", "-A")
+	repo.Run("commit", "-m", "add utf16 script")
+	featureCommit := repo.HeadSHA()
+
+	// Advance default branch without conflict, then perform a clean merge.
+	repo.Run("checkout", defaultBranch)
+	repo.WriteFile("other.txt", "main change\n")
+	repo.Run("add", "-A")
+	repo.Run("commit", "-m", "main change")
+	repo.Run("merge", "--no-ff", "feature", "-m", "merge feature")
+	mergeCommit := repo.HeadSHA()
+
+	// On the non-merge feature commit, GetDiffWithOptionsCtx renders the
+	// decoded UTF-16 text inline, so ChangedBinaryFiles omits it.
+	featureDiff, err := GetDiffWithOptionsCtx(ctx, repo.Dir, featureCommit, DiffOptions{})
+	require.NoError(t, err)
+	assert.Contains(t, featureDiff, "+Write-Output 'hello'")
+	featureBins, err := ChangedBinaryFilesWithOptions(ctx, repo.Dir, featureCommit, DiffOptions{})
+	require.NoError(t, err)
+	assert.Empty(t, featureBins)
+
+	// On the clean merge commit, GetDiffWithOptionsCtx emits no diff for
+	// deploy.ps1, so ChangedBinaryFiles must keep it as binary evidence.
+	mergeDiff, err := GetDiffWithOptionsCtx(ctx, repo.Dir, mergeCommit, DiffOptions{})
+	require.NoError(t, err)
+	assert.Empty(t, strings.TrimSpace(mergeDiff))
+	mergeBins, err := ChangedBinaryFilesWithOptions(ctx, repo.Dir, mergeCommit, DiffOptions{})
+	require.NoError(t, err)
+	require.Len(t, mergeBins, 1)
+	assert.Equal(t, "deploy.ps1", mergeBins[0].Path)
+	assert.Equal(t, "added", mergeBins[0].Status)
 }

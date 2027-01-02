@@ -2241,6 +2241,17 @@ func ChangedBinaryFilesWithOptions(ctx context.Context, repoPath, gitRef string,
 			i += 2
 		}
 	}
+	// GetDiffWithOptionsCtx renders merge commits as combined diffs (omitting
+	// files brought in by a clean merge), so expandUTF16BinaryDiffs only renders
+	// UTF-16 hunks inline for ranges and non-merge commits. Keep UTF-16 files in
+	// binary evidence for merge commits so clean merges adding UTF-16 files are
+	// not skipped.
+	diffRendersUTF16Inline := IsRange(gitRef)
+	if !diffRendersUTF16Inline {
+		parents, err := GetCommitParentsCtx(ctx, repoPath, gitRef)
+		diffRendersUTF16Inline = err == nil && len(parents) <= 1
+	}
+
 	var changes []BinaryChange
 	for _, path := range binary {
 		entry, ok := raw[path]
@@ -2249,7 +2260,7 @@ func ChangedBinaryFilesWithOptions(ctx context.Context, repoPath, gitRef string,
 		}
 		// Skip UTF-16 files whose hunks expandUTF16BinaryDiffs renders inline as
 		// decoded UTF-8 text so binary evidence matches the review diff.
-		if isUTF16DecodedBlobPair(ctx, repoPath, entry.oldOID, entry.newOID) {
+		if diffRendersUTF16Inline && isUTF16DecodedBlobPair(ctx, repoPath, entry.oldOID, entry.newOID) {
 			continue
 		}
 		changes = append(changes, entry.change)
