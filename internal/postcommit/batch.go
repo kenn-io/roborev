@@ -970,20 +970,24 @@ func AdvanceBatch(
 // RebaseBatchResult describes the current branch's batch state after
 // reconciling a rebase in post-rewrite.
 type RebaseBatchResult struct {
-	Branch     string
-	Head       string
-	Checkpoint string
-	Pending    int
-	Reconciled bool
-	Decision   Decision
+	Branch           string
+	Head             string
+	Checkpoint       string
+	Pending          int
+	Reconciled       bool
+	UncoveredCommits []string
+	Decision         Decision
 }
 
 // ReconcileRebase updates stored post-commit batch state after a rebase so
 // pending commits survive rebases and rename+rebase combinations, and keeps
 // the checkpoint ahead of commits inherited from the default branch. When
-// trackNew is true (batching or quiet period enabled) and no entry existed
-// yet, unreviewedCommits seeds a new pending range. The caller must hold the
-// batch lock.
+// trackNew is true (batching or quiet period enabled), unreviewedCommits that
+// can be represented on HEAD's first-parent chain seed or extend the pending
+// range, while commits that cannot be represented in branch state (detached
+// HEAD, root rewrites, or merge side-branch commits) are returned in
+// UncoveredCommits for immediate enqueueing. The caller must hold the batch
+// lock.
 func ReconcileRebase(
 	ctx context.Context,
 	root string,
@@ -994,10 +998,16 @@ func ReconcileRebase(
 ) (RebaseBatchResult, error) {
 	branch := git.GetCurrentBranch(root)
 	if branch == "" {
+		if trackNew && len(unreviewedCommits) > 0 {
+			return RebaseBatchResult{UncoveredCommits: slices.Clone(unreviewedCommits)}, nil
+		}
 		return RebaseBatchResult{}, nil
 	}
 	head, err := git.ResolveSHACtx(ctx, root, "refs/heads/"+branch)
 	if err != nil || head == "" {
+		if trackNew && len(unreviewedCommits) > 0 {
+			return RebaseBatchResult{UncoveredCommits: slices.Clone(unreviewedCommits)}, nil
+		}
 		return RebaseBatchResult{}, nil
 	}
 	statePath, err := StatePath(root)
@@ -1042,7 +1052,7 @@ func ReconcileRebase(
 
 	matchedAny := false
 	if own, ok := state.Branches[branch]; ok && own.Checkpoint != "" {
-		if cp, matched := remapBatchCheckpoint(ctx, root, head, own, pairMap, cleanRemapped); matched {
+		if cp, matched, _ := remapBatchCheckpoint(ctx, root, head, own, pairMap, cleanRemapped, false); matched {
 			consider(cp)
 			matchedAny = true
 		} else {
@@ -1055,9 +1065,11 @@ func ReconcileRebase(
 
 	var adoptedOrphans []string
 	for name, entry := range orphanedBatchEntries(ctx, root, branch, state) {
-		if cp, matched := remapBatchCheckpoint(ctx, root, head, entry, pairMap, cleanRemapped); matched {
+		if cp, matched, tipCovered := remapBatchCheckpoint(ctx, root, head, entry, pairMap, cleanRemapped, true); matched {
 			consider(cp)
-			adoptedOrphans = append(adoptedOrphans, name)
+			if tipCovered {
+				adoptedOrphans = append(adoptedOrphans, name)
+			}
 			matchedAny = true
 			continue
 		}
@@ -1070,15 +1082,32 @@ func ReconcileRebase(
 		}
 	}
 
+	var uncovered []string
 	if trackNew && len(unreviewedCommits) > 0 {
-		if parent, err := git.ResolveSHACtx(ctx, root, unreviewedCommits[0]+"^1"); err == nil && parent != "" {
+		for _, sha := range unreviewedCommits {
+			_, onChain, chainErr := git.FirstParentDistance(ctx, root, sha, head)
+			if chainErr != nil || !onChain {
+				uncovered = append(uncovered, sha)
+				continue
+			}
+			parent, err := git.ResolveSHACtx(ctx, root, sha+"^1")
+			if err != nil || parent == "" {
+				// Root commit has no parent to anchor a checkpoint range.
+				uncovered = append(uncovered, sha)
+				continue
+			}
+			before := bestCP
 			consider(parent)
-			matchedAny = matchedAny || bestCP != ""
+			if bestCP != "" {
+				matchedAny = true
+			} else if before == "" {
+				uncovered = append(uncovered, sha)
+			}
 		}
 	}
 
 	if !matchedAny || bestCP == "" {
-		return RebaseBatchResult{}, nil
+		return RebaseBatchResult{UncoveredCommits: uncovered}, nil
 	}
 
 	for _, name := range adoptedOrphans {
@@ -1089,11 +1118,12 @@ func ReconcileRebase(
 		return RebaseBatchResult{}, err
 	}
 	return RebaseBatchResult{
-		Branch:     branch,
-		Head:       head,
-		Checkpoint: bestCP,
-		Pending:    bestPending,
-		Reconciled: true,
+		Branch:           branch,
+		Head:             head,
+		Checkpoint:       bestCP,
+		Pending:          bestPending,
+		Reconciled:       true,
+		UncoveredCommits: uncovered,
 		Decision: Decision{
 			Enabled:    true,
 			Track:      true,
@@ -1107,48 +1137,103 @@ func ReconcileRebase(
 	}, nil
 }
 
+// remapBatchCheckpoint maps entry's pending range (Checkpoint, Tip] onto head's
+// first-parent chain. It maps ALL pending commits into the new order so
+// reordering commits (including moving one before a rewritten checkpoint) never
+// drops pending reviews. When requirePendingMatch is true (used for orphaned
+// renamed branches), a match requires at least one pending commit in
+// (Checkpoint, Tip] to land on head rather than matching a shared Checkpoint
+// alone. tipCovered reports whether entry.Tip itself landed on head.
 func remapBatchCheckpoint(
 	ctx context.Context,
 	root, head string,
 	entry BatchEntry,
 	pairMap map[string]string,
 	cleanRemapped map[string]bool,
-) (string, bool) {
+	requirePendingMatch bool,
+) (checkpoint string, matched bool, tipCovered bool) {
+	bestCP := ""
+	bestDist := -1
+	considerCP := func(cp string) {
+		if cp == "" {
+			return
+		}
+		dist, onChain, err := git.FirstParentDistance(ctx, root, cp, head)
+		if err != nil || !onChain {
+			return
+		}
+		if dist > bestDist {
+			bestDist = dist
+			bestCP = cp
+		}
+	}
+
+	pendingMatched := false
+	if entry.Tip != "" {
+		if newTip, ok := pairMap[entry.Tip]; ok {
+			if _, onChain, err := git.FirstParentDistance(ctx, root, newTip, head); err == nil && onChain {
+				tipCovered = true
+				pendingMatched = true
+			}
+		} else if _, onChain, err := git.FirstParentDistance(ctx, root, entry.Tip, head); err == nil && onChain {
+			tipCovered = true
+			pendingMatched = true
+		}
+
+		oldCommits, err := git.FirstParentRangeCommits(ctx, root, entry.Checkpoint, entry.Tip)
+		if err == nil && len(oldCommits) > 0 {
+			for _, oldSHA := range oldCommits {
+				targetSHA := oldSHA
+				if mapped, ok := pairMap[oldSHA]; ok {
+					targetSHA = mapped
+				}
+				if _, onChain, err := git.FirstParentDistance(ctx, root, targetSHA, head); err != nil || !onChain {
+					continue
+				}
+				pendingMatched = true
+				if parent, err := git.ResolveSHACtx(ctx, root, targetSHA+"^1"); err == nil && parent != "" {
+					considerCP(parent)
+				}
+			}
+		} else if newTip, ok := pairMap[entry.Tip]; ok {
+			if _, onChain, err := git.FirstParentDistance(ctx, root, newTip, head); err == nil && onChain {
+				if parent, err := git.ResolveSHACtx(ctx, root, newTip+"^1"); err == nil && parent != "" {
+					considerCP(parent)
+				} else {
+					considerCP(entry.Checkpoint)
+				}
+			}
+		}
+	}
+
+	checkpointMatched := false
 	if newCP, ok := pairMap[entry.Checkpoint]; ok {
-		if !cleanRemapped[newCP] {
-			if parent, err := git.ResolveSHACtx(ctx, root, newCP+"^1"); err == nil && parent != "" {
-				return parent, true
+		if _, onChain, err := git.FirstParentDistance(ctx, root, newCP, head); err == nil && onChain {
+			checkpointMatched = true
+			if !cleanRemapped[newCP] {
+				if parent, err := git.ResolveSHACtx(ctx, root, newCP+"^1"); err == nil && parent != "" {
+					considerCP(parent)
+				} else {
+					considerCP(newCP)
+				}
+			} else {
+				considerCP(newCP)
 			}
 		}
-		return newCP, true
+	} else if pendingMatched {
+		considerCP(entry.Checkpoint)
 	}
-	if entry.Tip == "" {
-		return "", false
+
+	if requirePendingMatch && !pendingMatched {
+		return "", false, false
 	}
-	oldCommits, err := git.FirstParentRangeCommits(ctx, root, entry.Checkpoint, entry.Tip)
-	if err == nil && len(oldCommits) > 0 {
-		for _, oldSHA := range oldCommits {
-			newSHA, ok := pairMap[oldSHA]
-			if !ok {
-				continue
-			}
-			oldParent, oldErr := git.ResolveSHACtx(ctx, root, oldSHA+"^1")
-			newParent, newErr := git.ResolveSHACtx(ctx, root, newSHA+"^1")
-			if newErr == nil && newParent != "" && (oldErr != nil || oldParent != newParent) {
-				return newParent, true
-			}
-			return entry.Checkpoint, true
-		}
+	if !pendingMatched && !checkpointMatched {
+		return "", false, false
 	}
-	if newTip, ok := pairMap[entry.Tip]; ok {
-		if parent, err := git.ResolveSHACtx(ctx, root, newTip+"^1"); err == nil && parent != "" {
-			return parent, true
-		}
-		if _, onChain, err := git.FirstParentDistance(ctx, root, entry.Checkpoint, head); err == nil && onChain {
-			return entry.Checkpoint, true
-		}
+	if bestCP == "" {
+		return "", false, false
 	}
-	return "", false
+	return bestCP, true, tipCovered
 }
 
 // RememberFailed records head, the commit a failed immediate review

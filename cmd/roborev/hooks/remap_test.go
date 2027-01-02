@@ -315,3 +315,169 @@ func TestRemapReconcilesRenamedBranchBatchAndReschedulesQuietPeriod(t *testing.T
 	assert.Equal(t, m1+".."+c3, enqueued[0].GitRef)
 	assert.Equal(t, "feat-renamed", enqueued[0].Branch)
 }
+
+func TestRemapEnqueuesEarlyInsertedAndRebaseMergesCommits(t *testing.T) {
+	t.Run("commit inserted before first mapped commit via ORIG_HEAD", func(t *testing.T) {
+		repo, mux := clitest.SetupTestEnvironment(t)
+		t.Chdir(repo.Dir)
+
+		var enqueued []daemonapi.EnqueueRequest
+		mux.HandleFunc("/api/remap", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"remapped":1,"skipped":0}`)
+		})
+		mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+			var req daemonapi.EnqueueRequest
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			enqueued = append(enqueued, req)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{"id":1}`)
+		})
+
+		repo.CommitFile("base.txt", "base\n", "base")
+		repo.Run("checkout", "-b", "feature")
+		oldA := repo.CommitFile("a.txt", "a\n", "commit A")
+
+		// Advance main and simulate a real rebase setting ORIG_HEAD = oldA
+		// where an exec/split commit (earlyC) lands BEFORE the first mapped commit (newA).
+		repo.Run("checkout", "main")
+		repo.CommitFile("main2.txt", "main2\n", "advance main")
+		repo.Run("checkout", "-B", "feature", "main")
+		earlyC := repo.CommitFile("early.txt", "early\n", "early exec commit")
+		newA := repo.CommitFile("a.txt", "a\n", "commit A")
+		repo.Run("update-ref", "ORIG_HEAD", oldA)
+
+		clitest.SetStdin(t, oldA+" "+newA+"\n")
+		cmd := RemapCmd()
+		cmd.SetArgs([]string{"--quiet", "rebase"})
+		require.NoError(t, cmd.Execute())
+
+		require.Len(t, enqueued, 1)
+		assert.Equal(t, earlyC, enqueued[0].GitRef)
+	})
+
+	t.Run("modified side-branch commit under --rebase-merges", func(t *testing.T) {
+		repo, mux := clitest.SetupTestEnvironment(t)
+		t.Chdir(repo.Dir)
+
+		var enqueued []daemonapi.EnqueueRequest
+		mux.HandleFunc("/api/remap", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"remapped":1,"skipped":0}`)
+		})
+		mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+			var req daemonapi.EnqueueRequest
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			enqueued = append(enqueued, req)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{"id":1}`)
+		})
+
+		base := repo.CommitFile("base.txt", "base\n", "base")
+		repo.Run("checkout", "-b", "side", base)
+		oldSide := repo.CommitFile("side.txt", "side v1\n", "side commit")
+		repo.Run("checkout", "-b", "feature", base)
+		oldMainline := repo.CommitFile("mainline.txt", "mainline\n", "mainline commit")
+		repo.Run("merge", "--no-ff", "side", "-m", "merge side")
+		origTip := repo.Run("rev-parse", "HEAD")
+
+		// Advance main and replay both mainline and side branch into a merge
+		// where the side commit's diff changed (simulating conflict resolution).
+		repo.Run("checkout", "main")
+		m2 := repo.CommitFile("main2.txt", "main2\n", "advance main")
+		repo.Run("checkout", "-B", "side-rebased", m2)
+		newSide := repo.CommitFile("side.txt", "side resolved\n", "side commit resolved")
+		repo.Run("checkout", "-B", "feature", m2)
+		newMainline := repo.CommitFile("mainline.txt", "mainline\n", "mainline commit")
+		repo.Run("merge", "--no-ff", "side-rebased", "-m", "merge side")
+		newMerge := repo.Run("rev-parse", "HEAD")
+		repo.Run("branch", "-D", "side-rebased")
+		repo.Run("update-ref", "ORIG_HEAD", origTip)
+
+		clitest.SetStdin(t, oldSide+" "+newSide+"\n"+oldMainline+" "+newMainline+"\n"+origTip+" "+newMerge+"\n")
+		cmd := RemapCmd()
+		cmd.SetArgs([]string{"--quiet", "rebase"})
+		require.NoError(t, cmd.Execute())
+
+		var refs []string
+		for _, req := range enqueued {
+			refs = append(refs, req.GitRef)
+		}
+		assert.Contains(t, refs, newSide, "modified side-branch commit must be enqueued")
+		assert.NotContains(t, refs, newMainline, "cleanly remapped mainline commit must not be re-enqueued")
+	})
+}
+
+func TestRemapQuietScheduleFailureFallsBackToImmediateEnqueue(t *testing.T) {
+	repo, mux := clitest.SetupTestEnvironment(t)
+	t.Chdir(repo.Dir)
+
+	var enqueued []daemonapi.EnqueueRequest
+	mux.HandleFunc("/api/remap", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"remapped":0,"skipped":1}`)
+	})
+	mux.HandleFunc("/api/post-commit/schedule", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "schedule unavailable", http.StatusInternalServerError)
+	})
+	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+		var req daemonapi.EnqueueRequest
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		enqueued = append(enqueued, req)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"id":1}`)
+	})
+
+	clitest.WriteRoborevConfig(t, repo, "post_commit_batch_size = 5\npost_commit_quiet_period = \"5m\"\n")
+	repo.CommitFile("base.txt", "base\n", "base")
+	repo.Run("checkout", "-b", "feat")
+	c1 := repo.CommitFile("one.txt", "one\n", "one")
+	runPostCommit(t, "--repo", repo.Dir)
+	enqueued = nil
+
+	repo.Run("checkout", "main")
+	m1 := repo.CommitFile("main2.txt", "main2\n", "advance main")
+	repo.Run("checkout", "feat")
+	repo.Run("rebase", "main")
+	newC1 := repo.Run("rev-parse", "HEAD")
+
+	clitest.SetStdin(t, c1+" "+newC1+"\n")
+	cmd := RemapCmd()
+	cmd.SetArgs([]string{"--quiet", "rebase"})
+	require.NoError(t, cmd.Execute())
+
+	require.Len(t, enqueued, 1)
+	assert.Equal(t, m1+".."+newC1, enqueued[0].GitRef)
+}
+
+func TestRemapEnqueuesUnreviewedCommitsOnBatchConfigError(t *testing.T) {
+	repo, mux := clitest.SetupTestEnvironment(t)
+	t.Chdir(repo.Dir)
+
+	var enqueued []daemonapi.EnqueueRequest
+	mux.HandleFunc("/api/remap", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"remapped":0,"skipped":1}`)
+	})
+	mux.HandleFunc("/api/enqueue", func(w http.ResponseWriter, r *http.Request) {
+		var req daemonapi.EnqueueRequest
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		enqueued = append(enqueued, req)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"id":1}`)
+	})
+
+	clitest.WriteRoborevConfig(t, repo, "post_commit_quiet_period = \"not-a-duration\"\n")
+	repo.CommitFile("base.txt", "base\n", "base")
+	repo.Run("checkout", "-b", "feat")
+	oldA := repo.CommitFile("a.txt", "a v1\n", "commit A")
+
+	repo.Run("checkout", "main")
+	repo.CommitFile("main2.txt", "main2\n", "advance main")
+	repo.Run("checkout", "-B", "feat", "main")
+	newA := repo.CommitFile("a.txt", "a v2\n", "commit A modified")
+
+	clitest.SetStdin(t, oldA+" "+newA+"\n")
+	cmd := RemapCmd()
+	cmd.SetArgs([]string{"--quiet", "rebase"})
+	require.NoError(t, cmd.Execute())
+
+	require.Len(t, enqueued, 1)
+	assert.Equal(t, newA, enqueued[0].GitRef)
+}

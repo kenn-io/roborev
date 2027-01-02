@@ -111,8 +111,8 @@ func buildJobFilterClause(statusFilter, repoFilter string, o storage.ListJobsOpt
 		args = append(args, o.GitRef)
 	}
 	if o.PatchID != "" {
-		conditions = append(conditions, "j.patch_id = ?")
-		args = append(args, o.PatchID)
+		conditions = append(conditions, "j.patch_id = ?", "COALESCE(j.source, '') != ?")
+		args = append(args, o.PatchID, storage.JobSourceReviewPrompt)
 	}
 	if o.ActiveOrJobIDsSet {
 		clause := "j.status IN ('queued', 'running')"

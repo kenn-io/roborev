@@ -1039,7 +1039,12 @@ func PeelCommit(ctx context.Context, repoPath, sha string) (string, error) {
 // Returns (false, nil) if ancestor is not an ancestor (git exits with status 1).
 // Returns (false, error) for git errors (e.g., bad object, repo issues).
 func IsAncestor(repoPath, ancestor, descendant string) (bool, error) {
-	cmd := newGitCmd("merge-base", "--is-ancestor", ancestor, descendant)
+	return IsAncestorCtx(context.Background(), repoPath, ancestor, descendant)
+}
+
+// IsAncestorCtx is IsAncestor with a cancellable context.
+func IsAncestorCtx(ctx context.Context, repoPath, ancestor, descendant string) (bool, error) {
+	cmd := newGitCmdContext(ctx, "merge-base", "--is-ancestor", ancestor, descendant)
 	cmd.Dir = repoPath
 	_, err := gitOutput(cmd)
 	if err == nil {
@@ -2978,17 +2983,43 @@ func patchIDFlag() string {
 	return cachedPatchFlag
 }
 
+// UsesVerbatimPatchID reports whether GetPatchID runs git patch-id with
+// --verbatim (preserving whitespace differences, available on Git 2.39+).
+func UsesVerbatimPatchID() bool {
+	return patchIDFlag() == "--verbatim"
+}
+
 // GetPatchID returns the patch-id for a commit using --verbatim on Git 2.39+
 // (falling back to --stable on older Git). Patch-ids are content-based hashes
 // of the diff, so two commits with the same code change (e.g. before and after
 // a clean rebase) share the same patch-id while whitespace changes produce a
 // different patch-id on Git 2.39+.
-// Returns "" for merge commits, empty commits, or on any error.
+// Returns "" for merge commits, empty commits, invalid/option-shaped refs, or
+// on any error.
 func GetPatchID(repoPath, sha string) string {
-	show := newGitCmd("show", "--no-color", sha)
+	return getPatchIDWithFlag(repoPath, sha, patchIDFlag())
+}
+
+// GetStablePatchID computes the legacy git patch-id --stable hash for a commit,
+// used to match and upgrade reviews stored before --verbatim was adopted.
+func GetStablePatchID(repoPath, sha string) string {
+	return getPatchIDWithFlag(repoPath, sha, "--stable")
+}
+
+func getPatchIDWithFlag(repoPath, sha, flag string) string {
+	sha = strings.TrimSpace(sha)
+	if sha == "" || strings.HasPrefix(sha, "-") {
+		return ""
+	}
+	resolved, err := ResolveCommitCtx(context.Background(), repoPath, sha)
+	if err != nil || !isFullObjectID(resolved) {
+		return ""
+	}
+
+	show := newGitCmd("show", "--no-color", resolved, "--")
 	show.Dir = repoPath
 
-	patchID := newGitCmd("patch-id", patchIDFlag())
+	patchID := newGitCmd("patch-id", flag)
 	patchID.Dir = repoPath
 
 	pipe, err := show.StdoutPipe()
@@ -3026,7 +3057,11 @@ func GetPatchID(repoPath, sha string) string {
 // commits in revRange. Uses the same patch-id mode as GetPatchID in a single
 // git log | git patch-id pipeline.
 func GetRangePatchIDs(ctx context.Context, repoPath, revRange string) (map[string]string, error) {
-	logCmd := newGitCmdContext(ctx, "log", "-p", "--no-color", "--no-merges", revRange)
+	revRange = strings.TrimSpace(revRange)
+	if revRange == "" || strings.HasPrefix(revRange, "-") {
+		return nil, fmt.Errorf("invalid rev range %q", revRange)
+	}
+	logCmd := newGitCmdContext(ctx, "log", "-p", "--no-color", "--no-merges", revRange, "--")
 	logCmd.Dir = repoPath
 
 	patchID := newGitCmdContext(ctx, "patch-id", patchIDFlag())
@@ -3070,6 +3105,112 @@ func GetRangePatchIDs(ctx context.Context, repoPath, revRange string) (map[strin
 		}
 	}
 	return ids, nil
+}
+
+// ReplayedRebaseCommits returns commits newly created by a rebase that are
+// reachable from head, in oldest-first topological order. It uses a single
+// git rev-list pass so side-branch commits from --rebase-merges and commits
+// inserted before or between mapped replacements (such as interactive exec
+// commits or split commits) are included while abandoned commits and commits
+// inherited from the rebase base are excluded.
+func ReplayedRebaseCommits(
+	ctx context.Context,
+	repoPath, head, currentBranch string,
+	validPairs [][2]string,
+) ([]string, error) {
+	if head == "" || len(validPairs) == 0 {
+		return nil, nil
+	}
+
+	mappedNew := make(map[string]bool, len(validPairs))
+	for _, pair := range validPairs {
+		if pair[1] != "" {
+			mappedNew[pair[1]] = true
+		}
+	}
+
+	origHead := ""
+	if resolved, err := ResolveSHACtx(ctx, repoPath, "ORIG_HEAD"); err == nil && resolved != "" && resolved != head {
+		firstOld := validPairs[0][0]
+		lastOld := validPairs[len(validPairs)-1][0]
+		firstOK, _ := IsAncestorCtx(ctx, repoPath, firstOld, resolved)
+		lastOK := lastOld == firstOld
+		if firstOK && !lastOK {
+			lastOK, _ = IsAncestorCtx(ctx, repoPath, lastOld, resolved)
+		}
+		if firstOK && lastOK {
+			origHead = resolved
+		}
+	}
+
+	// Collect tips of other branches and remotes to subtract commits inherited
+	// from the new base. Skip the current branch and any ref pointing at head
+	// or a mapped replacement (e.g. branches moved by git rebase --update-refs).
+	excludeTips := make(map[string]bool)
+	if origHead != "" {
+		excludeTips[origHead] = true
+	}
+	currentRef := ""
+	if currentBranch != "" {
+		currentRef = "refs/heads/" + currentBranch
+	}
+	refCmd := newGitCmdContext(ctx, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/remotes")
+	refCmd.Dir = repoPath
+	if refOut, err := refCmd.Output(); err == nil {
+		for line := range strings.SplitSeq(string(refOut), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) < 2 {
+				continue
+			}
+			oid, refName := fields[0], fields[1]
+			if refName == currentRef || oid == head || mappedNew[oid] {
+				continue
+			}
+			excludeTips[oid] = true
+		}
+	}
+
+	var stdin strings.Builder
+	stdin.WriteString(head)
+	stdin.WriteByte('\n')
+	for tip := range excludeTips {
+		stdin.WriteByte('^')
+		stdin.WriteString(tip)
+		stdin.WriteByte('\n')
+	}
+
+	revCmd := newGitCmdContext(ctx, "rev-list", "--topo-order", "--reverse", "--stdin")
+	revCmd.Dir = repoPath
+	revCmd.Stdin = strings.NewReader(stdin.String())
+	out, err := revCmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("git rev-list replayed rebase commits: %w", err)
+	}
+
+	var commits []string
+	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
+		if sha := strings.TrimSpace(line); sha != "" {
+			commits = append(commits, sha)
+		}
+	}
+	if len(commits) == 0 {
+		return nil, nil
+	}
+
+	// When ORIG_HEAD is available, rev-list already bounded the walk to commits
+	// created by this rebase (including commits inserted before the first mapped
+	// replacement). Without ORIG_HEAD (e.g. direct CLI invocation), slice from
+	// the earliest mapped commit so untouched earlier history on the same branch
+	// is not re-enqueued.
+	if origHead != "" {
+		return commits, nil
+	}
+	for i, sha := range commits {
+		if mappedNew[sha] {
+			return commits[i:], nil
+		}
+	}
+	return nil, nil
 }
 
 func getAnyRemoteURL(ctx context.Context, repoPath string) string {

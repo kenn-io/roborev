@@ -183,10 +183,10 @@ func sendRemapMappings(ctx context.Context, repoRoot string, mappings []daemonap
 	}
 }
 
-// discoverUnreviewedRebasedCommits walks the first-parent span on HEAD covered
-// by validPairs and returns commits (oldest first) that were not cleanly
-// remapped — covering conflict resolutions, edit amends, squashes, fixups, and
-// brand-new commits created during interactive rebase edit steps.
+// discoverUnreviewedRebasedCommits traverses the replayed commit graph
+// reachable from HEAD in a single git rev-list pass (oldest first, including
+// side branches from --rebase-merges and commits inserted before or between
+// mapped replacements) and returns commits that were not cleanly remapped.
 func discoverUnreviewedRebasedCommits(
 	ctx context.Context,
 	gitCwd string,
@@ -197,29 +197,8 @@ func discoverUnreviewedRebasedCommits(
 	if err != nil || head == "" {
 		return nil
 	}
-	oldestNew := ""
-	maxDist := -1
-	seen := make(map[string]struct{}, len(validPairs))
-	for _, pair := range validPairs {
-		newSHA := pair[1]
-		if _, dup := seen[newSHA]; dup {
-			continue
-		}
-		seen[newSHA] = struct{}{}
-		dist, onChain, err := git.FirstParentDistance(ctx, gitCwd, newSHA, head)
-		if err == nil && onChain && dist > maxDist {
-			maxDist = dist
-			oldestNew = newSHA
-		}
-	}
-	if oldestNew == "" {
-		return nil
-	}
-	startParent, err := git.ResolveSHACtx(ctx, gitCwd, oldestNew+"^1")
-	if err != nil {
-		startParent = ""
-	}
-	commits, err := git.FirstParentRangeCommits(ctx, gitCwd, startParent, head)
+	branch := gitrepo.CurrentBranch(ctx, gitCwd)
+	commits, err := git.ReplayedRebaseCommits(ctx, gitCwd, head, branch, validPairs)
 	if err != nil {
 		return nil
 	}
@@ -242,6 +221,7 @@ func reconcileRebasedReviews(
 	unlock, err := postcommit.AcquireLock(ctx, root)
 	if err != nil {
 		hookLog(root, "fail", fmt.Sprintf("acquire post-commit lock after rebase: %v", err))
+		enqueueUnreviewedRebasedCommits(ctx, root, unreviewedCommits, false)
 		return
 	}
 	defer func() { _ = unlock() }()
@@ -249,11 +229,13 @@ func reconcileRebasedReviews(
 	quietPeriod, err := config.ResolvePostCommitQuietPeriod(root)
 	if err != nil {
 		hookLog(root, "fail", fmt.Sprintf("load quiet-period config after rebase: %v", err))
+		enqueueUnreviewedRebasedCommits(ctx, root, unreviewedCommits, false)
 		return
 	}
 	batchSize, err := config.ResolvePostCommitBatchSizeWithError(root)
 	if err != nil {
 		hookLog(root, "fail", fmt.Sprintf("load batch config after rebase: %v", err))
+		enqueueUnreviewedRebasedCommits(ctx, root, unreviewedCommits, false)
 		return
 	}
 	batched := batchSize >= 2 || quietPeriod > 0
@@ -261,40 +243,53 @@ func reconcileRebasedReviews(
 	reconciled, err := postcommit.ReconcileRebase(ctx, root, validPairs, cleanRemapped, unreviewedCommits, batched)
 	if err != nil {
 		hookLog(root, "fail", fmt.Sprintf("reconcile batch state after rebase: %v", err))
+		enqueueUnreviewedRebasedCommits(ctx, root, unreviewedCommits, false)
 		return
 	}
 
 	if batched {
+		if len(reconciled.UncoveredCommits) > 0 {
+			enqueueUnreviewedRebasedCommits(ctx, root, reconciled.UncoveredCommits, false)
+		}
 		if !reconciled.Reconciled || reconciled.Pending <= 0 {
 			return
 		}
 		if batchSize >= 2 && reconciled.Pending >= batchSize {
-			gitRef := reconciled.Decision.AccumulatedRef()
-			if ref, ok := postcommit.BranchReviewRange(ctx, root, "", reconciled.Head, reconciled.Branch); ok {
-				gitRef = ref
-			}
-			skipped, err := enqueueHookRef(ctx, root, gitRef, reconciled.Branch)
-			if err != nil {
-				hookLog(root, "fail", fmt.Sprintf("enqueue rebased batch ref=%s branch=%s: %v", gitRef, reconciled.Branch, err))
-				return
-			}
-			paused := skipped.Skipped && skipped.Reason == daemonapi.ReviewsPausedReason
-			if !paused {
-				if err := postcommit.AdvanceBatch(ctx, root, reconciled.Decision); err != nil {
-					hookLog(root, "fail", fmt.Sprintf("advance batch after rebase: %v", err))
-				}
-			}
-			logRebaseEnqueue(root, gitRef, reconciled.Branch, skipped)
+			enqueueRebasedBatchNow(ctx, root, reconciled)
 			return
 		}
 		if quietPeriod > 0 {
 			if err := schedulePostCommitBatch(ctx, root, reconciled.Decision); err != nil {
 				hookLog(root, "fail", fmt.Sprintf("schedule quiet flush after rebase: %v", err))
+				enqueueRebasedBatchNow(ctx, root, reconciled)
 			}
 		}
 		return
 	}
 
+	enqueueUnreviewedRebasedCommits(ctx, root, unreviewedCommits, true)
+}
+
+func enqueueRebasedBatchNow(ctx context.Context, root string, reconciled postcommit.RebaseBatchResult) {
+	gitRef := reconciled.Decision.AccumulatedRef()
+	if ref, ok := postcommit.BranchReviewRange(ctx, root, "", reconciled.Head, reconciled.Branch); ok {
+		gitRef = ref
+	}
+	skipped, err := enqueueHookRef(ctx, root, gitRef, reconciled.Branch)
+	if err != nil {
+		hookLog(root, "fail", fmt.Sprintf("enqueue rebased batch ref=%s branch=%s: %v", gitRef, reconciled.Branch, err))
+		return
+	}
+	paused := skipped.Skipped && skipped.Reason == daemonapi.ReviewsPausedReason
+	if !paused {
+		if err := postcommit.AdvanceBatch(ctx, root, reconciled.Decision); err != nil {
+			hookLog(root, "fail", fmt.Sprintf("advance batch after rebase: %v", err))
+		}
+	}
+	logRebaseEnqueue(root, gitRef, reconciled.Branch, skipped)
+}
+
+func enqueueUnreviewedRebasedCommits(ctx context.Context, root string, unreviewedCommits []string, rememberFailed bool) {
 	if len(unreviewedCommits) == 0 {
 		return
 	}
@@ -303,7 +298,7 @@ func reconcileRebasedReviews(
 	if ref, ok := postcommit.BranchReviewRange(ctx, root, "", head, branch); ok {
 		skipped, err := enqueueHookRef(ctx, root, ref, branch)
 		if err != nil {
-			if branch != "" && head != "" {
+			if rememberFailed && branch != "" && head != "" {
 				_, _ = postcommit.RememberFailed(ctx, root, branch, head)
 			}
 			hookLog(root, "fail", fmt.Sprintf("enqueue rebased branch review ref=%s branch=%s: %v", ref, branch, err))
@@ -316,7 +311,7 @@ func reconcileRebasedReviews(
 	for _, sha := range unreviewedCommits {
 		skipped, err := enqueueHookRef(ctx, root, sha, branch)
 		if err != nil {
-			if branch != "" {
+			if rememberFailed && branch != "" {
 				_, _ = postcommit.RememberFailed(ctx, root, branch, sha)
 			}
 			hookLog(root, "fail", fmt.Sprintf("enqueue rebased commit ref=%s branch=%s: %v", sha, branch, err))

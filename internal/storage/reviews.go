@@ -166,11 +166,11 @@ func (db *DB) LookupReviewByRefWithPatchID(
 	if ids != nil {
 		filter, patchArgs = RepoIDFilter(ids)
 	}
-	patchArgs = append(patchArgs, patchID)
+	patchArgs = append(patchArgs, patchID, JobSourceReviewPrompt)
 	err = db.QueryRowContext(ctx, `
 		SELECT j.id
 		FROM review_jobs j
-		WHERE `+filter+` AND j.patch_id = ? AND `+latestRefReviewSQL+`
+		WHERE `+filter+` AND j.patch_id = ? AND COALESCE(j.source, '') != ? AND `+latestRefReviewSQL+`
 		ORDER BY `+SqliteNormalizedTimestampExpr("j.enqueued_at")+` DESC, j.id DESC
 		LIMIT 1
 	`, patchArgs...).Scan(&jobID)

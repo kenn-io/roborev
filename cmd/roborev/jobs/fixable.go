@@ -132,7 +132,7 @@ func otherCloneJobApplies(
 			return ok, err
 		}
 	}
-	if isRange || job.PatchID == "" {
+	if isRange || job.PatchID == "" || job.Source == storage.JobSourceReviewPrompt {
 		return false, nil
 	}
 	return branchHasPatchID(ctx, worktreeRoot, job.Branch, target, job.PatchID, patchIDCache)
@@ -160,11 +160,18 @@ func branchHasPatchID(
 		}
 		revRange := tip
 		if branch != "" {
-			if defaultBranch, err := gitrepo.DefaultBranch(ctx, worktreeRoot); err == nil &&
-				!git.IsOnBaseBranch(worktreeRoot, branch, defaultBranch) {
-				if mergeBase, err := git.BranchMergeBase(ctx, worktreeRoot, defaultBranch, tip); err == nil && mergeBase != "" {
-					revRange = mergeBase + ".." + tip
+			defaultBranch, err := gitrepo.DefaultBranch(ctx, worktreeRoot)
+			if err != nil {
+				cache[cacheKey] = nil
+				return false, nil
+			}
+			if !git.IsOnBaseBranch(worktreeRoot, branch, defaultBranch) {
+				mergeBase, err := git.BranchMergeBase(ctx, worktreeRoot, defaultBranch, tip)
+				if err != nil || mergeBase == "" {
+					cache[cacheKey] = nil
+					return false, nil
 				}
+				revRange = mergeBase + ".." + tip
 			}
 		}
 		computed, err := git.GetRangePatchIDs(ctx, worktreeRoot, revRange)

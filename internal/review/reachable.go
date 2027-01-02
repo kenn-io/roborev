@@ -56,12 +56,20 @@ func FilterReachableJobs(
 		}
 		if !lineagePatchIDsLoaded {
 			lineagePatchIDsLoaded = true
+			// Fail closed when the default branch or merge-base cannot be
+			// determined, matching NewBranchLineageMatcherCtx so inherited
+			// trunk commits never leak onto a feature branch.
+			defaultBranch, err := gitrepo.DefaultBranch(ctx, worktreeRoot)
+			if err != nil {
+				return false
+			}
 			revRange := "HEAD"
-			if defaultBranch, err := gitrepo.DefaultBranch(ctx, worktreeRoot); err == nil &&
-				!git.IsOnBaseBranch(worktreeRoot, matchBranch, defaultBranch) {
-				if mergeBase, err := git.BranchMergeBase(ctx, worktreeRoot, defaultBranch, "HEAD"); err == nil && mergeBase != "" {
-					revRange = mergeBase + "..HEAD"
+			if !git.IsOnBaseBranch(worktreeRoot, matchBranch, defaultBranch) {
+				mergeBase, err := git.BranchMergeBase(ctx, worktreeRoot, defaultBranch, "HEAD")
+				if err != nil || mergeBase == "" {
+					return false
 				}
+				revRange = mergeBase + "..HEAD"
 			}
 			lineagePatchIDs, _ = git.GetRangePatchIDs(ctx, worktreeRoot, revRange)
 		}
@@ -120,6 +128,9 @@ func branchlessJobMatchesCurrentLineage(job storage.ReviewJob, lineageMatches fu
 	}
 	if lineageMatches != nil && lineageMatches(ref) {
 		return true
+	}
+	if job.Source == storage.JobSourceReviewPrompt {
+		return false
 	}
 	return !isRange && patchIDMatches != nil && patchIDMatches(job.PatchID)
 }

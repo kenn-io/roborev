@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"database/sql"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -207,4 +209,220 @@ func TestPatchIDFallbackLookupAcrossClonesAndReset(t *testing.T) {
 	require.NoError(t, err)
 	_, err = server.humaGetReview(ctx, &daemonapi.GetReviewInput{JobID: -1, SHA: rebasedSHA, Repo: cloneB.Root})
 	require.Error(t, err)
+}
+
+func TestPatchIDLookupRejectsOptionShapedRef(t *testing.T) {
+	server, db, _ := newTestServer(t)
+	ctx := t.Context()
+
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("a.txt", "a\n", "base")
+	_, err := db.GetOrCreateRepo(repo.Root, "", "")
+	require.NoError(t, err)
+
+	sentinel := filepath.Join(t.TempDir(), "should-not-exist")
+	optionRef := "--output=" + sentinel
+
+	assert.Empty(t, git.GetPatchID(repo.Root, optionRef))
+	_, err = server.humaGetReview(ctx, &daemonapi.GetReviewInput{JobID: -1, SHA: optionRef, Repo: repo.Root})
+	require.Error(t, err)
+
+	listResp, err := server.humaListJobs(ctx, &daemonapi.ListJobsInput{
+		ID:            -1,
+		Repo:          []string{repo.Root},
+		SharedHistory: true,
+		GitRef:        optionRef,
+	})
+	require.NoError(t, err)
+	assert.Empty(t, listResp.Body.Jobs)
+
+	_, statErr := os.Stat(sentinel)
+	assert.True(t, os.IsNotExist(statErr), "option-shaped ref must not create %s", sentinel)
+}
+
+func TestPatchIDFallbackExcludesCustomPromptAndRespectsExactFilters(t *testing.T) {
+	server, db, _ := newTestServer(t)
+	ctx := t.Context()
+
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("base.txt", "base\n", "base")
+	repo.Run("checkout", "-b", "feature")
+	oldSHA := repo.CommitFile("feature.txt", "feature change\n", "add feature")
+	patchID := git.GetPatchID(repo.Root, oldSHA)
+	require.NotEmpty(t, patchID)
+
+	repo.Run("checkout", "main")
+	repo.CommitFile("main2.txt", "advance\n", "advance main")
+	repo.Run("checkout", "feature")
+	repo.Run("rebase", "main")
+	rebasedSHA := repo.HeadSHA()
+	require.NotEqual(t, oldSHA, rebasedSHA)
+	require.Equal(t, patchID, git.GetPatchID(repo.Root, rebasedSHA))
+
+	dbRepo, err := db.GetOrCreateRepo(repo.Root, "", "")
+	require.NoError(t, err)
+
+	// Seed a custom-prompt review on oldSHA with matching patch_id.
+	promptJob, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID:  dbRepo.ID,
+		GitRef:  oldSHA,
+		Branch:  "feature",
+		JobType: storage.JobTypeReview,
+		Source:  storage.JobSourceReviewPrompt,
+		Agent:   "test",
+		PatchID: patchID,
+	})
+	require.NoError(t, err)
+	_, err = db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.NoError(t, testutil.CompleteReviewFixture(db, promptJob.ID, "worker", "custom prompt", "custom output"))
+
+	// Exact SHA still finds the custom-prompt review.
+	exactRev, err := server.humaGetReview(ctx, &daemonapi.GetReviewInput{JobID: -1, SHA: oldSHA, Repo: repo.Root})
+	require.NoError(t, err)
+	assert.Equal(t, promptJob.ID, exactRev.Body.JobID)
+
+	// Patch-id fallback must NOT return the custom-prompt review for rebasedSHA.
+	_, err = server.humaGetReview(ctx, &daemonapi.GetReviewInput{JobID: -1, SHA: rebasedSHA, Repo: repo.Root})
+	require.Error(t, err)
+	listPrompt, err := server.humaListJobs(ctx, &daemonapi.ListJobsInput{
+		ID:            -1,
+		Repo:          []string{repo.Root},
+		SharedHistory: true,
+		GitRef:        rebasedSHA,
+	})
+	require.NoError(t, err)
+	assert.Empty(t, listPrompt.Body.Jobs)
+
+	// Now seed a normal completed review on oldSHA, plus a queued job on rebasedSHA.
+	normalJob, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID:  dbRepo.ID,
+		GitRef:  oldSHA,
+		Branch:  "feature",
+		JobType: storage.JobTypeReview,
+		Agent:   "test",
+		PatchID: patchID,
+	})
+	require.NoError(t, err)
+	_, err = db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.NoError(t, testutil.CompleteReviewFixture(db, normalJob.ID, "worker", "prompt", "normal output"))
+
+	_, err = db.EnqueueJob(storage.EnqueueOpts{
+		RepoID:  dbRepo.ID,
+		GitRef:  rebasedSHA,
+		Branch:  "feature",
+		JobType: storage.JobTypeReview,
+		Agent:   "test",
+		PatchID: patchID,
+	})
+	require.NoError(t, err)
+
+	// Filtering exact rebasedSHA by status=done must NOT fall back to oldSHA's done review.
+	filteredDone, err := server.humaListJobs(ctx, &daemonapi.ListJobsInput{
+		ID:            -1,
+		Repo:          []string{repo.Root},
+		SharedHistory: true,
+		GitRef:        rebasedSHA,
+		Status:        "done",
+	})
+	require.NoError(t, err)
+	assert.Empty(t, filteredDone.Body.Jobs)
+
+	// Exhausted offset on exact rebasedSHA must NOT fall back to oldSHA either.
+	pastOffset, err := server.humaListJobs(ctx, &daemonapi.ListJobsInput{
+		ID:            -1,
+		Repo:          []string{repo.Root},
+		SharedHistory: true,
+		GitRef:        rebasedSHA,
+		Limit:         10,
+		Offset:        1,
+	})
+	require.NoError(t, err)
+	assert.Empty(t, pastOffset.Body.Jobs)
+}
+
+func TestRemapUpgradesLegacyStablePatchIDAndRejectsWhitespaceEdit(t *testing.T) {
+	server, db, _ := newTestServer(t)
+	ctx := t.Context()
+
+	repo := testutil.NewGitRepo(t)
+	repo.CommitFile("base.txt", "base\n", "base")
+	repo.Run("checkout", "-b", "feature")
+	oldSHA := repo.CommitFile("code.py", "def f():\n    return 1\n", "add python")
+	stablePatchID := git.GetStablePatchID(repo.Root, oldSHA)
+	verbatimPatchID := git.GetPatchID(repo.Root, oldSHA)
+	require.NotEmpty(t, stablePatchID)
+	require.NotEmpty(t, verbatimPatchID)
+
+	dbRepo, err := db.GetOrCreateRepo(repo.Root, "", "")
+	require.NoError(t, err)
+
+	// Seed a legacy review whose stored patch_id used --stable.
+	job, err := db.EnqueueJob(storage.EnqueueOpts{
+		RepoID:  dbRepo.ID,
+		GitRef:  oldSHA,
+		Branch:  "feature",
+		JobType: storage.JobTypeReview,
+		Agent:   "test",
+		PatchID: stablePatchID,
+	})
+	require.NoError(t, err)
+	_, err = db.ClaimJob("worker")
+	require.NoError(t, err)
+	require.NoError(t, testutil.CompleteReviewFixture(db, job.ID, "worker", "prompt", "LGTM"))
+
+	// Create a whitespace-changed rewrite first (same --stable, different --verbatim on Git 2.39+).
+	if git.UsesVerbatimPatchID() {
+		repo.Run("checkout", "-b", "ws-edit", "main")
+		wsSHA := repo.CommitFile("code.py", "def f():\n  return 1\n", "add python indent")
+		require.Equal(t, stablePatchID, git.GetStablePatchID(repo.Root, wsSHA))
+		require.NotEqual(t, verbatimPatchID, git.GetPatchID(repo.Root, wsSHA))
+
+		wsResp, err := server.humaRemap(ctx, &daemonapi.RemapInput{
+			Body: daemonapi.RemapRequest{
+				RepoPath: repo.Root,
+				Mappings: []daemonapi.RemapMapping{{
+					OldSHA:    oldSHA,
+					NewSHA:    wsSHA,
+					PatchID:   stablePatchID,
+					Author:    "Test Author",
+					Subject:   "add python indent",
+					Timestamp: "2026-01-01T00:00:00Z",
+				}},
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, 0, wsResp.Body.Remapped)
+		assert.Equal(t, 1, wsResp.Body.Skipped)
+	}
+
+	// Now do a clean rebase and remap with verbatim patch_id: legacy --stable row must remap and upgrade.
+	repo.Run("checkout", "main")
+	repo.CommitFile("main2.txt", "main2\n", "advance main")
+	repo.Run("checkout", "feature")
+	repo.Run("rebase", "main")
+	newSHA := repo.HeadSHA()
+	require.Equal(t, verbatimPatchID, git.GetPatchID(repo.Root, newSHA))
+
+	resp, err := server.humaRemap(ctx, &daemonapi.RemapInput{
+		Body: daemonapi.RemapRequest{
+			RepoPath: repo.Root,
+			Mappings: []daemonapi.RemapMapping{{
+				OldSHA:    oldSHA,
+				NewSHA:    newSHA,
+				PatchID:   verbatimPatchID,
+				Author:    "Test Author",
+				Subject:   "add python",
+				Timestamp: "2026-01-01T00:00:00Z",
+			}},
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, resp.Body.Remapped)
+
+	updated, err := db.GetJobByID(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, newSHA, updated.GitRef)
+	assert.Equal(t, verbatimPatchID, updated.PatchID)
 }

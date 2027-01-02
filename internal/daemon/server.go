@@ -1798,22 +1798,37 @@ func (s *Server) humaListJobs(
 		)
 	}
 	if len(jobs) == 0 && input.SharedHistory && input.GitRef != "" &&
-		len(repoPaths) > 0 && input.GitRef != "dirty" && !strings.Contains(input.GitRef, "..") {
-		if patchID := git.GetPatchID(repoPaths[0], input.GitRef); patchID != "" {
-			// Replace the exact git_ref / range_fallback filter with patch_id
-			// while keeping every other caller filter.
-			patchScope := append(slices.Clone(baseScope), storage.WithPatchID(patchID))
-			refCount := 1
-			if input.RangeFallback {
-				refCount = 2
-			}
-			patchScope = append(patchScope, scope[len(baseScope)+refCount:]...)
-			patchJobs, patchErr := listing.ListJobs(s.db,
-				input.Status, repo, fetchLimit, offset, buildListOpts(patchScope)...,
-			)
-			if patchErr == nil && len(patchJobs) > 0 {
-				jobs = patchJobs
-				scope = patchScope
+		len(repoPaths) > 0 && input.GitRef != "dirty" && !strings.Contains(input.GitRef, "..") &&
+		!strings.HasPrefix(strings.TrimSpace(input.GitRef), "-") {
+		refCount := 1
+		if input.RangeFallback {
+			refCount = 2
+		}
+		// Only fall back to patch_id when no exact-commit or range-fallback job
+		// exists in the shared repo history before applying presentation
+		// filters (status, closed, offset, cursor).
+		exactRefScope := append(slices.Clone(baseScope), scope[len(baseScope):len(baseScope)+refCount]...)
+		if input.PanelRun != uuid.Nil() {
+			exactRefScope = append(exactRefScope, storage.WithPanelRun(input.PanelRun))
+		} else if input.IncludePanelMembers != "true" {
+			exactRefScope = append(exactRefScope, storage.WithExcludePanelRole(storage.PanelRoleMember))
+		}
+		exactMatches, exactErr := listing.ListJobs(s.db, "", repo, 1, 0, exactRefScope...)
+		if exactErr == nil && len(exactMatches) == 0 {
+			if resolvedSHA, resolveErr := git.ResolveCommitCtx(ctx, repoPaths[0], input.GitRef); resolveErr == nil {
+				if patchID := git.GetPatchID(repoPaths[0], resolvedSHA); patchID != "" {
+					// Replace the exact git_ref / range_fallback filter with patch_id
+					// while keeping every other caller filter.
+					patchScope := append(slices.Clone(baseScope), storage.WithPatchID(patchID))
+					patchScope = append(patchScope, scope[len(baseScope)+refCount:]...)
+					patchJobs, patchErr := listing.ListJobs(s.db,
+						input.Status, repo, fetchLimit, offset, buildListOpts(patchScope)...,
+					)
+					if patchErr == nil && len(patchJobs) > 0 {
+						jobs = patchJobs
+						scope = patchScope
+					}
+				}
 			}
 		}
 	}
@@ -1941,8 +1956,15 @@ func (s *Server) humaGetReview(
 			}
 		}
 		var patchIDFn func() string
-		if input.Repo != "" && input.SHA != "dirty" && !strings.Contains(input.SHA, "..") {
-			patchIDFn = func() string { return git.GetPatchID(input.Repo, input.SHA) }
+		if input.Repo != "" && input.SHA != "dirty" && !strings.Contains(input.SHA, "..") &&
+			!strings.HasPrefix(strings.TrimSpace(input.SHA), "-") {
+			patchIDFn = func() string {
+				resolvedSHA, resolveErr := git.ResolveCommitCtx(ctx, input.Repo, input.SHA)
+				if resolveErr != nil {
+					return ""
+				}
+				return git.GetPatchID(input.Repo, resolvedSHA)
+			}
 		}
 		review, err = s.db.LookupReviewByRefWithPatchID(ctx, input.SHA, ids, input.RangeFallback, patchIDFn)
 	} else {
@@ -3866,7 +3888,33 @@ func (s *Server) humaRemap(
 
 	var remapped, skipped int
 	for i, m := range input.Body.Mappings {
-		n, err := s.workerPool.RemapReviews(repo.ID, m, timestamps[i])
+		legacyPatchID := ""
+		if m.PatchID != "" && git.UsesVerbatimPatchID() {
+			oldVer := git.GetPatchID(repoRoot, m.OldSHA)
+			newVer := git.GetPatchID(repoRoot, m.NewSHA)
+			if oldVer != "" && newVer != "" {
+				if oldVer != newVer {
+					skipped++
+					continue
+				}
+				stable := git.GetStablePatchID(repoRoot, m.OldSHA)
+				switch m.PatchID {
+				case oldVer:
+					if stable != "" && stable != m.PatchID {
+						legacyPatchID = stable
+					}
+				case stable:
+					if stable != "" {
+						legacyPatchID = stable
+						m.PatchID = oldVer
+					}
+				default:
+					skipped++
+					continue
+				}
+			}
+		}
+		n, err := s.workerPool.RemapReviewsWithLegacyPatchID(repo.ID, m, legacyPatchID, timestamps[i])
 		if err != nil {
 			skipped++
 			continue

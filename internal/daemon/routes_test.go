@@ -411,7 +411,11 @@ func TestHumaExportReviewsUpdatedSincePicksUpLaterClose(t *testing.T) {
 	closedLater := testutil.CreateCompletedReview(t, db, repo.ID, "export-closed-later", "test-agent", "- Medium — issue")
 	_, err := db.ExecContext(t.Context(), `UPDATE reviews SET created_at = '2026-01-05 00:00:00', updated_at = '2026-01-05T00:00:00Z' WHERE job_id = ?`, untouched.ID)
 	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET updated_at = '2026-01-05T00:00:00Z' WHERE id = ?`, untouched.ID)
+	require.NoError(t, err)
 	_, err = db.ExecContext(t.Context(), `UPDATE reviews SET created_at = '2026-01-06 00:00:00', updated_at = '2026-01-06T00:00:00Z' WHERE job_id = ?`, closedLater.ID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `UPDATE review_jobs SET updated_at = '2026-01-06T00:00:00Z' WHERE id = ?`, closedLater.ID)
 	require.NoError(t, err)
 
 	type exportBody struct {

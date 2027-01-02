@@ -5,7 +5,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/storage"
 	"go.kenn.io/roborev/internal/testutil"
 )
@@ -337,4 +339,46 @@ func TestFilterReachableJobsFeatureBranch(t *testing.T) {
 			assert.Equal(t, tt.wantIDs, reachableIDs(t, repo.Path(), "", tt.jobs))
 		})
 	}
+}
+
+func TestFilterReachableJobsPatchIDFallbackExcludesPromptAndFailsClosed(t *testing.T) {
+	t.Run("excludes custom-prompt reviews from patch-id fallback", func(t *testing.T) {
+		repo := testutil.NewGitRepo(t)
+		repo.CommitFile("base.txt", "base\n", "base")
+		repo.Run("checkout", "-b", "feature")
+		oldSHA := repo.CommitFile("feat.txt", "feature\n", "feat")
+		patchID := git.GetPatchID(repo.Path(), oldSHA)
+		require.NotEmpty(t, patchID)
+
+		repo.Run("checkout", "main")
+		repo.CommitFile("main2.txt", "main2\n", "advance main")
+		repo.Run("checkout", "feature")
+		repo.Run("rebase", "main")
+
+		jobs := []storage.ReviewJob{
+			{ID: 1, GitRef: oldSHA, PatchID: patchID},
+			{ID: 2, GitRef: oldSHA, PatchID: patchID, Source: storage.JobSourceReviewPrompt},
+		}
+		assert.Equal(t, []int64{1}, reachableIDs(t, repo.Path(), "", jobs))
+	})
+
+	t.Run("fails closed when feature branch default branch cannot be resolved", func(t *testing.T) {
+		repo := testutil.NewGitRepo(t)
+		repo.CommitFile("base.txt", "base\n", "base")
+		defaultBranch := strings.TrimSpace(repo.Run("rev-parse", "--abbrev-ref", "HEAD"))
+		repo.Run("checkout", "-b", "custom-feat")
+		oldSHA := repo.CommitFile("feat.txt", "feature\n", "feat")
+		patchID := git.GetPatchID(repo.Path(), oldSHA)
+		require.NotEmpty(t, patchID)
+
+		// Rewrite custom-feat so oldSHA is no longer reachable, then delete defaultBranch
+		// so GetDefaultBranch cannot resolve a base for custom-feat.
+		repo.Run("commit", "--amend", "-m", "amended feat")
+		repo.Run("branch", "-D", defaultBranch)
+
+		jobs := []storage.ReviewJob{
+			{ID: 1, GitRef: oldSHA, PatchID: patchID},
+		}
+		assert.Empty(t, reachableIDs(t, repo.Path(), "", jobs))
+	})
 }
