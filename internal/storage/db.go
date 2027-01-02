@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -442,7 +443,9 @@ func (db *DB) migrate() error {
 	if count == 0 {
 		// Check if old 'addressed' column exists and rename it
 		var hasAddressed int
-		_ = db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('reviews') WHERE name = 'addressed'`).Scan(&hasAddressed)
+		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('reviews') WHERE name = 'addressed'`).Scan(&hasAddressed); err != nil {
+			return fmt.Errorf("check addressed column: %w", err)
+		}
 		if hasAddressed > 0 {
 			_, err = db.Exec(`ALTER TABLE reviews RENAME COLUMN addressed TO closed`)
 		} else {
@@ -598,6 +601,15 @@ func (db *DB) migrate() error {
 			}
 		}()
 
+		existingCols, err := tableColumnNames(tx, "review_jobs")
+		if err != nil {
+			return err
+		}
+		hasCol := make(map[string]bool, len(existingCols))
+		for _, colName := range existingCols {
+			hasCol[colName] = true
+		}
+
 		_, err = tx.Exec(`
 			CREATE TABLE review_jobs_new (
 				id INTEGER PRIMARY KEY,
@@ -630,79 +642,44 @@ func (db *DB) migrate() error {
 			return fmt.Errorf("create new review_jobs table: %w", err)
 		}
 
-		// Check which optional columns exist in source table
-		var hasDiffContent, hasDirtyFiles, hasReasoning, hasAgentic, hasModel, hasProvider, hasRequestedModel, hasRequestedProvider, hasBranch, hasSessionID, hasOutputPrefix bool
-		checkRows, checkErr := tx.Query(`SELECT name FROM pragma_table_info('review_jobs') WHERE name IN ('diff_content', 'dirty_files', 'reasoning', 'agentic', 'model', 'provider', 'requested_model', 'requested_provider', 'branch', 'session_id', 'output_prefix')`)
-		if checkErr == nil {
-			for checkRows.Next() {
-				var colName string
-				_ = checkRows.Scan(&colName)
-				switch colName {
-				case "diff_content":
-					hasDiffContent = true
-				case "dirty_files":
-					hasDirtyFiles = true
-				case "reasoning":
-					hasReasoning = true
-				case "agentic":
-					hasAgentic = true
-				case "model":
-					hasModel = true
-				case "provider":
-					hasProvider = true
-				case "requested_model":
-					hasRequestedModel = true
-				case "requested_provider":
-					hasRequestedProvider = true
-				case "branch":
-					hasBranch = true
-				case "session_id":
-					hasSessionID = true
-				case "output_prefix":
-					hasOutputPrefix = true
-				}
-			}
-			checkRows.Close()
-		}
-
 		// Build INSERT statement based on which columns exist
 		// We need to handle all combinations of optional columns
 		var insertSQL string
 		// Base columns that always exist
 		baseCols := []string{"id", "repo_id", "commit_id", "git_ref"}
-		if hasBranch {
+		if hasCol["branch"] {
 			baseCols = append(baseCols, "branch")
 		}
-		if hasSessionID {
+		if hasCol["session_id"] {
 			baseCols = append(baseCols, "session_id")
 		}
 		baseCols = append(baseCols, "agent")
-		if hasModel {
+		if hasCol["model"] {
 			baseCols = append(baseCols, "model")
 		}
-		if hasProvider {
+		if hasCol["provider"] {
 			baseCols = append(baseCols, "provider")
 		}
-		if hasRequestedModel {
+		if hasCol["requested_model"] {
 			baseCols = append(baseCols, "requested_model")
 		}
-		if hasRequestedProvider {
+		if hasCol["requested_provider"] {
 			baseCols = append(baseCols, "requested_provider")
 		}
-		if hasReasoning {
+		if hasCol["reasoning"] {
 			baseCols = append(baseCols, "reasoning")
 		}
 		baseCols = append(baseCols, "status", "enqueued_at", "started_at", "finished_at", "worker_id", "error", "prompt", "retry_count")
-		if hasDiffContent {
+		if hasCol["diff_content"] {
 			baseCols = append(baseCols, "diff_content")
 		}
-		if hasDirtyFiles {
+		if hasCol["dirty_files"] {
 			baseCols = append(baseCols, "dirty_files")
 		}
-		if hasAgentic {
+		if hasCol["agentic"] {
 			baseCols = append(baseCols, "agentic")
 		}
-		if hasOutputPrefix {
+		if hasCol["output_prefix"] {
 			baseCols = append(baseCols, "output_prefix")
 		}
 		cols := strings.Join(baseCols, ", ")
@@ -807,16 +784,11 @@ func (db *DB) migrate() error {
 		}()
 
 		// Check if job_id column already exists in old table
-		var hasJobID bool
-		checkRows, _ := tx.Query(`SELECT COUNT(*) FROM pragma_table_info('responses') WHERE name = 'job_id'`)
-		if checkRows != nil {
-			if checkRows.Next() {
-				var cnt int
-				_ = checkRows.Scan(&cnt)
-				hasJobID = cnt > 0
-			}
-			checkRows.Close()
+		respCols, err := tableColumnNames(tx, "responses")
+		if err != nil {
+			return err
 		}
+		hasJobID := slices.Contains(respCols, "job_id")
 
 		_, err = tx.Exec(`
 			CREATE TABLE responses_new (
@@ -1769,6 +1741,36 @@ func (db *DB) hasUniqueIndexOnShaOnly() (bool, error) {
 	return false, rows.Err()
 }
 
+// tableColumnNames returns every column name reported by pragma_table_info
+// for table. It fails on any query, scan, iteration, or empty-result error so
+// table rebuilds cannot drop columns by copying a partial list.
+func tableColumnNames(q Querier, table string) ([]string, error) {
+	rows, err := q.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return nil, fmt.Errorf("read %s columns: %w", table, err)
+	}
+	defer rows.Close()
+
+	var cols []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, fmt.Errorf("scan %s column: %w", table, err)
+		}
+		cols = append(cols, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate %s columns: %w", table, err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close %s columns: %w", table, err)
+	}
+	if len(cols) == 0 {
+		return nil, fmt.Errorf("read %s columns: no columns found", table)
+	}
+	return cols, nil
+}
+
 // migrateJobStatusConstraint rebuilds the review_jobs table to update the
 // CHECK constraint to include 'applied' and 'rebased' statuses.
 func (db *DB) migrateJobStatusConstraint() error {
@@ -1800,20 +1802,10 @@ func (db *DB) migrateJobStatusConstraint() error {
 	}
 
 	// Read existing columns dynamically
-	rows, err := tx.Query(`SELECT name FROM pragma_table_info('review_jobs')`)
+	cols, err := tableColumnNames(tx, "review_jobs")
 	if err != nil {
-		return fmt.Errorf("read columns: %w", err)
+		return err
 	}
-	var cols []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			rows.Close()
-			return err
-		}
-		cols = append(cols, name)
-	}
-	rows.Close()
 
 	// Read the current CREATE TABLE SQL and replace the old constraint
 	var origSQL string
@@ -2219,6 +2211,9 @@ func (db *DB) migrateSyncColumns() error {
 		if rows.Next() {
 			return fmt.Errorf("foreign key violations detected after commits migration")
 		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("foreign key check iteration failed: %w", err)
+		}
 	}
 
 	if err := db.migrateRepoRootPathNormalization(); err != nil {
@@ -2531,24 +2526,11 @@ func (db *DB) migrateReviewJobsConstraintsForAutoDesign() error {
 			return fmt.Errorf("cleanup stale temp table: %w", err)
 		}
 
-		rows, err := tx.Query(`SELECT name FROM pragma_table_info('review_jobs')`)
+		cols, err := tableColumnNames(tx, "review_jobs")
 		if err != nil {
-			return fmt.Errorf("read columns: %w", err)
+			return err
 		}
-		var cols []string
-		hasSkipReason := false
-		for rows.Next() {
-			var name string
-			if err := rows.Scan(&name); err != nil {
-				rows.Close()
-				return err
-			}
-			cols = append(cols, name)
-			if name == "skip_reason" {
-				hasSkipReason = true
-			}
-		}
-		rows.Close()
+		hasSkipReason := slices.Contains(cols, "skip_reason")
 
 		newSQL := strings.Replace(origSQL,
 			"CHECK(status IN ('queued','running','done','failed','canceled','applied','rebased'))",
