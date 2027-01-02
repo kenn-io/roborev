@@ -77,12 +77,15 @@ func TestCursorUntrustedCheckoutUsesEmptyDataDir(t *testing.T) {
 	for _, tt := range []struct {
 		name      string
 		untrusted bool
+		trust     bool
 	}{
 		{name: "local"},
 		{name: "untrusted", untrusted: true},
+		{name: "untrusted with explicit trust", untrusted: true, trust: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			capture := filepath.Join(t.TempDir(), "data")
+			argsCapture := filepath.Join(t.TempDir(), "args")
 			// The fake exits nonzero, failing the review, unless
 			// CURSOR_DATA_DIR names a directory it can list.
 			command := agenttest.WriteTempCommand(t, `#!/bin/sh
@@ -91,13 +94,18 @@ set -e
 [ -d "$CURSOR_DATA_DIR" ]
 listing=$(ls -A "$CURSOR_DATA_DIR")
 printf '%s\n%s\n' "$CURSOR_DATA_DIR" "$listing" > '`+capture+`'
+printf '%s\0' "$@" > '`+argsCapture+`'
 echo '{"type":"result","result":"ok"}'
 `)
 			ctx := t.Context()
 			if tt.untrusted {
 				ctx = launch.WithUntrustedCheckout(ctx)
 			}
-			_, err := NewCursorAgent(command).Review(ctx, t.TempDir(), "HEAD", "prompt", nil)
+			a := NewCursorAgent(command)
+			if tt.trust {
+				a = a.WithTrust(true)
+			}
+			_, err := a.Review(ctx, t.TempDir(), "HEAD", "prompt", nil)
 			require.NoError(t, err)
 
 			data, err := os.ReadFile(capture)
@@ -110,6 +118,13 @@ echo '{"type":"result","result":"ok"}'
 				assert.NoDirExists(t, lines[0], "the data directory is removed after the run")
 			} else {
 				assert.Equal(t, []string{userData, "trusted"}, lines)
+			}
+
+			gotArgs := readMockArgs(t, argsCapture)
+			if tt.trust {
+				assertContainsArg(t, gotArgs, "--trust")
+			} else {
+				assertNotContainsArg(t, gotArgs, "--trust")
 			}
 		})
 	}

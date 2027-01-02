@@ -1,23 +1,28 @@
 package review
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/roborev/internal/agent"
+	"go.kenn.io/roborev/internal/agent/agenttest"
+	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/prompt"
 	"go.kenn.io/roborev/internal/storage"
@@ -835,4 +840,128 @@ func TestRunBatch_NoKataContextFromUntrustedCheckout(t *testing.T) {
 		"daemon-free CI must not include kata context from an untrusted checkout")
 	assert.NotContains(t, captureAgent.lastPrompt, "Secret kata body.",
 		"fake kata output must never reach the prompt")
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func captureBatchLogs(t *testing.T) *syncBuffer {
+	t.Helper()
+	var buf syncBuffer
+	orig := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(orig) })
+	return &buf
+}
+
+func TestRunBatch_LogsFailureDetailsToCILogs(t *testing.T) {
+	// No t.Parallel: redirects package-global log output.
+	logs := captureBatchLogs(t)
+	repo := testutil.NewTestRepoWithCommit(t)
+	sha := repo.RevParse("HEAD")
+
+	results := RunBatch(t.Context(), BatchConfig{
+		RepoPath: repo.Root,
+		GitRef:   sha,
+		Matrix:   []config.AgentReviewType{{Agent: "cursor", ReviewType: "security"}},
+		AgentRegistry: map[string]agent.Agent{
+			"cursor": &mockAgent{
+				name: "cursor",
+				err:  errors.New("cursor agent failed: exit status 1\nstderr: \x1b[33mWorkspace Trust Required\x1b[0m"),
+			},
+		},
+	})
+
+	require.Len(t, results, 1)
+	require.Equal(t, ResultFailed, results[0].Status)
+	logged := logs.String()
+	assert.Contains(t, logged, "ci review: failed agent=cursor type=security")
+	assert.Contains(t, logged, "Workspace Trust Required")
+	assert.NotContains(t, logged, "\x1b[33m", "terminal escapes should be stripped from CI logs")
+}
+
+func TestRunBatch_CursorWorkspaceTrustInCI(t *testing.T) {
+	agenttest.SkipIfWindows(t)
+	// No t.Parallel: redirects package-global log output.
+	repo := testutil.NewTestRepoWithCommit(t)
+	sha := repo.RevParse("HEAD")
+
+	fakeCursor := agenttest.WriteTempCommand(t, `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "cursor-agent 1.0.0"
+  exit 0
+fi
+has_trust=0
+for arg in "$@"; do
+  if [ "$arg" = "--trust" ]; then
+    has_trust=1
+  fi
+done
+if [ -n "$CURSOR_DATA_DIR" ] && [ -z "$(ls -A "$CURSOR_DATA_DIR")" ] && [ "$has_trust" -eq 0 ]; then
+  echo "Workspace Trust Required: pass --trust" >&2
+  exit 1
+fi
+cat >/dev/null
+printf '%s\n' '{"type":"result","result":"{\"schema_version\":4,\"verdict\":\"pass\",\"summary\":\"ok\",\"findings\":[]}"}'
+`)
+
+	for _, tt := range []struct {
+		name       string
+		trust      bool
+		wantStatus string
+		wantLogSub string
+	}{
+		{
+			name:       "untrusted checkout fails by default and logs stderr",
+			trust:      false,
+			wantStatus: ResultFailed,
+			wantLogSub: "Workspace Trust Required: pass --trust",
+		},
+		{
+			name:       "explicit agent.cursor.trust passes --trust in CI",
+			trust:      true,
+			wantStatus: ResultDone,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := captureBatchLogs(t)
+			ctx, cleanup, err := launch.WithCIReview(t.Context())
+			require.NoError(t, err)
+			t.Cleanup(cleanup)
+
+			results := RunBatch(ctx, BatchConfig{
+				RepoPath: repo.Root,
+				GitRef:   sha,
+				Matrix:   []config.AgentReviewType{{Agent: "cursor", ReviewType: "default"}},
+				GlobalConfig: &config.Config{
+					CursorCmd: fakeCursor,
+					Agent: config.AgentConfig{
+						Cursor: config.CursorConfig{Trust: tt.trust},
+					},
+				},
+			})
+
+			require.Len(t, results, 1)
+			require.Equal(t, tt.wantStatus, results[0].Status, "err=%q", results[0].Error)
+			if tt.wantLogSub != "" {
+				assert.Contains(t, logs.String(), tt.wantLogSub)
+			} else {
+				assert.Equal(t, storage.VerdictPass, results[0].Verdict)
+			}
+		})
+	}
 }

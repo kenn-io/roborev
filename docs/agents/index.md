@@ -386,7 +386,7 @@ both modes:
 | Gemini (Antigravity) | `--settings` that allows file reads and denies commands, writes, and MCP (agy 1.6.5 or later); see [permissions](#gemini-antigravity-vs-legacy-cli) | `--dangerously-skip-permissions` |
 | Gemini (legacy) | `--approval-mode plan` | `--approval-mode yolo` |
 | Copilot | `--allow-all-tools`, with `--deny-tool` for file writes, `rm`, and `git push`, `commit`, `checkout`, `reset`, `rebase`, `merge`, `stash`, and `clean` | `--allow-all-tools` |
-| Cursor | `--mode plan` | `--force` |
+| Cursor | `--mode plan` (plus `--trust` when `[agent.cursor] trust = true`) | `--force` |
 | OpenCode | No permission flags | No permission flags |
 | Droid | `--auto low`, which permits file edits | `--auto medium` |
 | Kilo | No permission flags | `--auto` |

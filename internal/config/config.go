@@ -162,14 +162,19 @@ type PiConfig struct {
 	LaunchArgs          []string `toml:"launch_args" comment:"Additional arguments prepended to every Pi invocation."`
 }
 
+type CursorConfig struct {
+	Trust bool `toml:"trust" comment:"Pass --trust to Cursor CLI in non-agentic reviews (including CI). Warning: trusting a checkout allows Cursor to load its .cursor/ and .claude/ hooks and MCP servers."`
+}
+
 type GrokConfig struct {
 	Sandbox string `toml:"sandbox" comment:"Grok sandbox profile for non-agentic reviews: read-only, workspace, off, or a custom ~/.grok/sandbox.toml profile. Unset uses read-only and retries under workspace if Grok refuses to start it."`
 }
 
 type AgentConfig struct {
-	Codex CodexConfig `toml:"codex"`
-	Grok  GrokConfig  `toml:"grok"`
-	Pi    PiConfig    `toml:"pi"`
+	Codex  CodexConfig  `toml:"codex"`
+	Cursor CursorConfig `toml:"cursor"`
+	Grok   GrokConfig   `toml:"grok"`
+	Pi     PiConfig     `toml:"pi"`
 }
 
 type CostConfig struct {

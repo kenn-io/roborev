@@ -752,3 +752,24 @@ func TestSynthesizeBackup(t *testing.T) {
 	assert.Contains(t, got.GitHubComment, "Synthesis unavailable")
 	assert.Contains(t, got.Output, "Finding A")
 }
+
+func TestSynthesize_SanitizesFailureLogs(t *testing.T) {
+	// No t.Parallel: redirects package-global log output.
+	logs := captureBatchLogs(t)
+	primary := &mockAgent{name: "primary-escape-synth", err: errors.New("\x1b[31mprimary boom\x1b[0m")}
+	backup := &mockAgent{name: "backup-escape-synth", err: errors.New("\x1b]0;title\x07backup boom")}
+	agent.RegisterForTest(t, primary)
+	agent.RegisterForTest(t, backup)
+	results := []ReviewResult{{Status: ResultDone, Output: "Finding A"}, {Status: ResultDone, Output: "Finding B"}}
+
+	_, err := Synthesize(t.Context(), results, SynthesizeOpts{
+		Agent:       primary.name,
+		BackupAgent: backup.name,
+	})
+	require.NoError(t, err)
+	logged := logs.String()
+	assert.Contains(t, logged, "primary boom")
+	assert.Contains(t, logged, "backup boom")
+	assert.NotContains(t, logged, "\x1b[31m")
+	assert.NotContains(t, logged, "\x1b]0;")
+}
