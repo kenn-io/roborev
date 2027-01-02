@@ -17,6 +17,7 @@ func LoadConfig() (*config.Config, error) {
 	if err == nil {
 		agent.SetAnthropicAPIKey(cfg.AnthropicAPIKey)
 		launch.SetDaemonSecretEnvKeys(cfg.DaemonSecretEnvKeys())
+		launch.SetAgentEnvAllowlist(cfg.AgentEnvAllowlist)
 		for _, warning := range cfg.DaemonConfigWarnings() {
 			message := fmt.Sprintf("Warning: ignoring invalid daemon config %v\n", warning)
 			if _, loaded := ConfigWarnings.LoadOrStore(message, struct{}{}); !loaded {

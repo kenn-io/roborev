@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/stacktest"
 
+	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/config"
 	"go.kenn.io/roborev/internal/daemon/daemontest"
 	"go.kenn.io/roborev/internal/daemonapi"
@@ -438,4 +439,29 @@ func TestConfigWatcherRejectsInvalidSchedule(t *testing.T) {
 	watcher.ReloadConfig()
 	assert.Same(t, old, watcher.Config())
 	assert.Zero(t, watcher.ReloadCounter())
+}
+
+func TestConfigWatcherRejectedReloadPreservesAgentEnvAllowlist(t *testing.T) { //nolint:paralleltest // mutates global agent env allowlist
+	prevAllowlist := launch.EffectiveEnvAllowlist(t.Context())
+	t.Cleanup(func() { launch.SetAgentEnvAllowlist(prevAllowlist) })
+
+	path := filepath.Join(t.TempDir(), "config.toml")
+	daemontest.WriteTestFile(t, path, "agent_env_allowlist = [\"PATH\", \"KEEP_ME\"]\n")
+
+	initial, err := config.LoadGlobalFrom(path)
+	require.NoError(t, err)
+	launch.SetAgentEnvAllowlist(initial.AgentEnvAllowlist)
+	watcher := NewConfigWatcher(path, initial, NewBroadcaster(), nil)
+
+	// Rejected reload: removing agent_env_allowlist while agent_memory_max_mb
+	// is invalid must leave both the active config and process allowlist intact.
+	daemontest.WriteTestFile(t, path, "agent_memory_max_mb = -1\n")
+	require.Error(t, watcher.ReloadConfig())
+	assert.Same(t, initial, watcher.Config())
+	assert.Equal(t, []string{"PATH", "KEEP_ME"}, launch.EffectiveEnvAllowlist(t.Context()))
+
+	// A subsequent valid reload updates the active allowlist.
+	daemontest.WriteTestFile(t, path, "agent_env_allowlist = [\"PATH\"]\n")
+	require.NoError(t, watcher.ReloadConfig())
+	assert.Equal(t, []string{"PATH"}, launch.EffectiveEnvAllowlist(t.Context()))
 }

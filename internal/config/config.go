@@ -29,7 +29,6 @@ import (
 	kitdaemon "go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/secretref"
 
-	"go.kenn.io/roborev/internal/agent/launch"
 	"go.kenn.io/roborev/internal/agentname"
 	"go.kenn.io/roborev/internal/git"
 	"go.kenn.io/roborev/internal/requestsigning"
@@ -1262,7 +1261,6 @@ func LoadGlobalClientFrom(path string) (*Config, error) {
 	); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
-	launch.SetAgentEnvAllowlist(cfg.AgentEnvAllowlist)
 	cfg.daemonErrs = applyDaemonSections(cfg)
 	return cfg, nil
 }
@@ -1277,7 +1275,6 @@ func LoadGlobalFrom(path string) (*Config, error) {
 	if err := errors.Join(
 		errors.Join(cfg.daemonErrs...),
 		validateAgentMemoryMaxMB(cfg.AgentMemoryMaxMB),
-		validateAgentEnvAllowlist(cfg.AgentEnvAllowlist),
 	); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
